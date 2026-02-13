@@ -8,8 +8,9 @@
       <plot mode="TimeSeries" flip_x="false" line_width="1.0" flip_y="false">
        <range top="0.973561" right="8.620449" bottom="-4.379616" left="3.639583"/>
        <limitY/>
-       <curve name="/controller_ns/controller_state/heading_error" color="#1f77b4"/>
-       <curve name="/controller_ns/controller_state/cte" color="#d62728"/>
+       <curve name="/controller_ns/controller_state/solve_time_ms" color="#1f77b4"/>
+       <curve name="/controller_ns/controller_state/cost" color="#d62728"/>
+       <curve name="/controller_ns/controller_state/status" color="#ff7f0e"/>
       </plot>
      </DockArea>
      <DockArea name="...">

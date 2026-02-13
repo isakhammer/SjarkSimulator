@@ -10,16 +10,12 @@ import pytest
 import rclpy
 from sj_msg.msg import BoatState, BsplinePath, ControllerState, RotorCommand
 
-# -1 means yaw is clockwise-positive (legacy NED); set +1 for CCW-positive ENU.
-YAW_SIGN_FACTOR = float(os.environ.get("SJ_YAW_SIGN_FACTOR", "-1.0"))
 STRAIGHT_R_MAX = float(os.environ.get("SJ_STRAIGHT_R_MAX", "0.3"))
 STRAIGHT_PUBLISH_SEC = float(os.environ.get("SJ_STRAIGHT_PUBLISH_SEC", "2.0"))
 CIRCLE_TEST_SEC = float(os.environ.get("SJ_CIRCLE_TEST_SEC", "10.0"))
 CIRCLE_SETTLE_SEC = float(os.environ.get("SJ_CIRCLE_SETTLE_SEC", "3.0"))
 CIRCLE_R_MIN = float(os.environ.get("SJ_CIRCLE_R_MIN", "0.001"))
 CIRCLE_DELTA_MIN = float(os.environ.get("SJ_CIRCLE_DELTA_MIN", "0.0"))
-CIRCLE_CTE_TOL = float(os.environ.get("SJ_CIRCLE_CTE_TOL", "4.0"))
-CIRCLE_ALONG_MIN = float(os.environ.get("SJ_CIRCLE_ALONG_MIN", "0.02"))
 
 
 def _wait_for_message(node, topic, msg_type, timeout_sec, predicate=None):
@@ -105,7 +101,6 @@ def _collect_rotation_stats(
     settle_sec=0.0,
     r_min=0.001,
     delta_min=0.0,
-    cte_tol=None,
 ):
     last_state = {"boat": None, "ctrl": None}
 
@@ -138,8 +133,6 @@ def _collect_rotation_stats(
             ctrl = last_state["ctrl"]
             if boat is None or ctrl is None:
                 continue
-            if cte_tol is not None and abs(ctrl.cte) > cte_tol:
-                continue
             if abs(boat.r) < r_min or abs(boat.delta) < delta_min:
                 continue
             total += 1
@@ -170,7 +163,6 @@ def _collect_rotation_stats(
 def _wait_for_tracking_turn(
     node,
     timeout_sec=8.0,
-    cte_tol=0.5,
     r_min=0.02,
     delta_min=0.02,
 ):
@@ -198,8 +190,6 @@ def _wait_for_tracking_turn(
             ctrl = last_state["ctrl"]
             cmd = last_state["cmd"]
             if boat is None or ctrl is None or cmd is None:
-                continue
-            if abs(ctrl.cte) > cte_tol:
                 continue
             if abs(boat.r) <= r_min:
                 continue
@@ -312,7 +302,6 @@ class TestPathFollowing3DofLaunch(unittest.TestCase):
             settle_sec=CIRCLE_SETTLE_SEC,
             r_min=CIRCLE_R_MIN,
             delta_min=CIRCLE_DELTA_MIN,
-            cte_tol=CIRCLE_CTE_TOL,
         )
         self.assertGreater(
             stats["total"],

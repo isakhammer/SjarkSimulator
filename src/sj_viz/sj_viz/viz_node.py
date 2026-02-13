@@ -72,8 +72,7 @@ class BoatVisualizer(Node):
         self.pub_path_trace = self.create_publisher(Path, "/viz/path_trace", 10)
         self.pub_boat = self.create_publisher(Marker, "/viz/boat_marker", 10)
         self.pub_planner_path = self.create_publisher(Marker, "/viz/path", 10)
-        self.pub_cte = self.create_publisher(Marker, "/viz/cte", 10)
-        self.pub_los_target = self.create_publisher(Marker, "/viz/los_target", 10)
+        self.pub_mpc_ref = self.create_publisher(Marker, "/viz/mpc_ref", 10)
         self.pub_debug_markers = self.create_publisher(
             MarkerArray, "/viz/debug_markers", 10
         )
@@ -292,61 +291,29 @@ class BoatVisualizer(Node):
         if self.last_pose is None:
             return
 
-        target = Marker()
-        target.header.frame_id = self.map_frame
-        target.header.stamp = self.get_clock().now().to_msg()
-        target.ns = "los_target"
-        target.id = 0
-        target.type = Marker.SPHERE
-        target.action = Marker.ADD
-        target.scale.x = 0.6
-        target.scale.y = 0.6
-        target.scale.z = 0.6
-        target.color.r = 1.0
-        target.color.g = 0.8
-        target.color.b = 0.0
-        target.color.a = 1.0
-        target_x = msg.target_x
-        target_y = msg.target_y
+        ref = Marker()
+        ref.header.frame_id = self.map_frame
+        ref.header.stamp = self.get_clock().now().to_msg()
+        ref.ns = "mpc_ref"
+        ref.id = 0
+        ref.type = Marker.SPHERE
+        ref.action = Marker.ADD
+        ref.scale.x = 0.6
+        ref.scale.y = 0.6
+        ref.scale.z = 0.6
+        ref.color.r = 0.1
+        ref.color.g = 0.9
+        ref.color.b = 0.4
+        ref.color.a = 1.0
+        ref_x = msg.ref_x
+        ref_y = msg.ref_y
         if self.convert_legacy_ned_to_enu:
-            target_x, target_y, _ = self._legacy_ned_to_enu_vec([target_x, target_y, 0.0])
-        target.pose.position.x = float(target_x)
-        target.pose.position.y = float(target_y)
-        target.pose.position.z = 0.0
-        target.pose.orientation.w = 1.0
-        self.pub_los_target.publish(target)
-
-        m = Marker()
-        m.header.frame_id = self.map_frame
-        m.header.stamp = self.get_clock().now().to_msg()
-        m.ns = "cte"
-        m.id = 0
-        m.type = Marker.LINE_LIST
-        m.action = Marker.ADD
-        m.scale.x = 0.05
-        m.color.r = 1.0
-        m.color.g = 0.2
-        m.color.b = 0.2
-        m.color.a = 1.0
-
-        p0 = Point()
-        p0.x = self.last_pose.position.x
-        p0.y = self.last_pose.position.y
-        p0.z = 0.0
-
-        p1 = Point()
-        proj_x = msg.proj_x
-        proj_y = msg.proj_y
-        if self.convert_legacy_ned_to_enu:
-            proj_x, proj_y, _ = self._legacy_ned_to_enu_vec([proj_x, proj_y, 0.0])
-        p1.x = float(proj_x)
-        p1.y = float(proj_y)
-        p1.z = 0.0
-
-        m.points.append(p0)
-        m.points.append(p1)
-
-        self.pub_cte.publish(m)
+            ref_x, ref_y, _ = self._legacy_ned_to_enu_vec([ref_x, ref_y, 0.0])
+        ref.pose.position.x = float(ref_x)
+        ref.pose.position.y = float(ref_y)
+        ref.pose.position.z = 0.0
+        ref.pose.orientation.w = 1.0
+        self.pub_mpc_ref.publish(ref)
 
     def state_cb(self, msg):
         stamp = msg.header.stamp

@@ -161,29 +161,16 @@ Visualization Manager:
       Value: false
     - Class: rviz_default_plugins/Marker
       Enabled: true
-      Name: Marker
+      Name: MPCRef
       Namespaces:
-        los_target: true
+        mpc_ref: true
       Topic:
         Depth: 5
         Durability Policy: Volatile
         Filter size: 10
         History Policy: Keep Last
         Reliability Policy: Reliable
-        Value: /viz/los_target
-      Value: true
-    - Class: rviz_default_plugins/Marker
-      Enabled: true
-      Name: Marker
-      Namespaces:
-        cte: true
-      Topic:
-        Depth: 5
-        Durability Policy: Volatile
-        Filter size: 10
-        History Policy: Keep Last
-        Reliability Policy: Reliable
-        Value: /viz/cte
+        Value: /viz/mpc_ref
       Value: true
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true

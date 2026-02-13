@@ -201,22 +201,22 @@ class TestPipelineLaunch(unittest.TestCase):
             all(
                 math.isfinite(value)
                 for value in (
-                    msg.cte,
-                    msg.heading_error,
-                    msg.target_x,
-                    msg.target_y,
-                    msg.proj_x,
-                    msg.proj_y,
-                    msg.proj_yaw,
+                    msg.ref_x,
+                    msg.ref_y,
+                    msg.ref_yaw,
+                    msg.ref_u,
+                    msg.ref_v,
+                    msg.ref_r,
+                    msg.cmd_thrust,
+                    msg.cmd_delta,
+                    msg.solve_time_ms,
+                    msg.cost,
                 )
             ),
             "Controller state contains non-finite values",
         )
-        self.assertLessEqual(
-            abs(msg.heading_error),
-            math.pi + 1e-3,
-            "Controller heading error is out of bounds",
-        )
+        self.assertGreaterEqual(msg.solve_time_ms, 0.0, "Solver time is negative")
+        self.assertGreaterEqual(msg.status, 0, "Solver status is negative")
 
     def test_topics_publish_multiple_messages(self):
         path_count = _count_messages(

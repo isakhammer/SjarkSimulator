@@ -1,25 +1,23 @@
 #!/usr/bin/env python3
 
-import math
 import os
+from typing import Optional
+
+import numpy as np
 
 import rclpy
 from rclpy.node import Node
 from ament_index_python.packages import get_package_share_directory
 
-from sj_controller.los import path_yaw_from_tangent, wrap_to_pi
-from sj_utils.bspline import (
-    BSplinePath,
-    ProjectionTracker,
-    samples_from_density,
-)
+from sj_controller.mpc import MpcController, build_reference_trajectory
+from sj_utils.bspline import BSplinePath, ProjectionTracker, samples_from_density
 from sj_utils.ros_params import load_ros_params
 from sj_msg.msg import BoatState, BsplinePath, ControllerState, RotorCommand
 
 
 class ControllerNode(Node):
     def __init__(self):
-        super().__init__("simple_controller")
+        super().__init__("mpc_controller")
 
         default_config = os.path.join(
             get_package_share_directory("sj_launch"),
@@ -31,15 +29,41 @@ class ControllerNode(Node):
 
         defaults = {
             "path_topic": "/planner_ns/path",
-            "lookahead": 3.0,
-            "base_thrust": 25.0,
-            "heading_kp": 2.0,
-            "heading_kd": 0.5,
-            "max_thrust": 40.0,
-            "max_delta": math.pi / 2.0,
-            "cte_gain": 1.0,
+            "mpc_dt": 0.1,
+            "horizon_steps": 20,
+            "ref_speed": 1.0,
+            "base_thrust": 15.0,
+            "thrust_min": -40.0,
+            "thrust_max": 40.0,
+            "delta_min": -0.6,
+            "delta_max": 0.6,
             "samples_per_meter": 4.0,
-            "max_proj_jump": 0.2,
+            "max_proj_jump": 2.0,
+            "acados_codegen_dir": "/tmp/sj_mpc_acados",
+            "acados_source_dir": "/opt/acados",
+            "m": 70.0,
+            "Iz": 10.0,
+            "Xu": 5.0,
+            "Xuu": 1.0,
+            "Yv": 40.0,
+            "Yr": 5.0,
+            "Nv": 5.0,
+            "Nr": 40.0,
+            "l": 0.5,
+            "weight_x": 25.0,
+            "weight_y": 25.0,
+            "weight_psi": 6.0,
+            "weight_u": 1.0,
+            "weight_v": 2.0,
+            "weight_r": 1.0,
+            "weight_thrust": 0.1,
+            "weight_delta": 0.1,
+            "weight_x_terminal": 40.0,
+            "weight_y_terminal": 40.0,
+            "weight_psi_terminal": 8.0,
+            "weight_u_terminal": 2.0,
+            "weight_v_terminal": 3.0,
+            "weight_r_terminal": 2.0,
         }
         defaults = load_ros_params(
             config_path, "controller_node", defaults, logger=self.get_logger()
@@ -47,36 +71,37 @@ class ControllerNode(Node):
         for name, value in defaults.items():
             self.declare_parameter(name, value)
 
-        # Publisher: rotor command [thrust, delta]
-        self.thrust_pub = self.create_publisher(
-            RotorCommand, "/cmd_rotor", 10
-        )
+        params = {p.name: p.value for p in self.get_parameters(defaults.keys())}
+        self.mpc = MpcController(params)
+        self.ref_speed = float(params["ref_speed"])
+        self.base_thrust = float(params["base_thrust"])
+        self.max_proj_jump = float(params["max_proj_jump"])
+        self.samples_per_meter = float(params["samples_per_meter"])
+        self.thrust_min = float(params["thrust_min"])
+        self.thrust_max = float(params["thrust_max"])
+        self.delta_min = float(params["delta_min"])
+        self.delta_max = float(params["delta_max"])
 
-        # Subscriber: boat state
+        self.thrust_pub = self.create_publisher(RotorCommand, "/cmd_rotor", 10)
         self.state_sub = self.create_subscription(
             BoatState, "/boat_state", self.state_callback, 10
         )
-
-        # Subscriber: planner spline path
-        path_topic = self.get_parameter("path_topic").value
+        path_topic = str(self.get_parameter("path_topic").value)
         self.path_sub = self.create_subscription(
             BsplinePath, path_topic, self.path_callback, 10
         )
-
-        # Publisher: controller state (debug)
         self.state_pub = self.create_publisher(
             ControllerState, "controller_state", 10
         )
 
-        # Control loop timer
         self.timer = self.create_timer(0.02, self.control_loop)
 
-        self.state = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]  # x,y,psi,u,v,r
-        self.spline = None
+        self.state = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        self.spline: Optional[BSplinePath] = None
         self.projection_tracker = ProjectionTracker()
         self._path_signature = None
         self._last_time = None
-        self.get_logger().info("Boat LOS controller started")
+        self.get_logger().info("Boat MPC controller started")
 
     def state_callback(self, msg: BoatState) -> None:
         self.state = [
@@ -98,120 +123,99 @@ class ControllerNode(Node):
             return
 
         new_points = [(msg.ctrl_x[i], msg.ctrl_y[i]) for i in range(n)]
-        samples_per_meter = float(
-            self.get_parameter("samples_per_meter").value
-        )
         signature = (
             tuple(new_points),
             bool(msg.closed),
             float(msg.start_u),
-            samples_per_meter,
+            float(self.samples_per_meter),
         )
         if self._path_signature == signature:
             return
         self._path_signature = signature
+
         samples = samples_from_density(
             new_points,
-            samples_per_meter,
+            self.samples_per_meter,
             closed=bool(msg.closed),
         )
-
         self.spline = BSplinePath(
             new_points, msg.start_u, samples, closed=bool(msg.closed)
         )
         self.projection_tracker.reset()
 
+    def _publish_zero(self):
+        msg = RotorCommand()
+        msg.thrust = 0.0
+        msg.delta = 0.0
+        self.thrust_pub.publish(msg)
+
     def control_loop(self) -> None:
-        x, y, psi, u, v, r = self.state
+        if self.spline is None or self.spline.empty():
+            self._publish_zero()
+            return
+
+        x, y, psi, surge, sway, yaw_rate = self.state
         now = self.get_clock().now()
         dt = None
         if self._last_time is not None:
             dt = (now - self._last_time).nanoseconds * 1e-9
         self._last_time = now
 
-        if not self.spline or self.spline.empty():
-            msg = RotorCommand()
-            msg.thrust = 0.0
-            msg.delta = 0.0
-            self.thrust_pub.publish(msg)
-            return
-
-        params = {
-            p.name: p.value
-            for p in self.get_parameters(
-                (
-                    "lookahead",
-                    "base_thrust",
-                    "heading_kp",
-                    "heading_kd",
-                    "max_thrust",
-                    "max_delta",
-                    "cte_gain",
-                    "max_proj_jump",
-                )
-            )
-        }
-        lookahead = float(params["lookahead"])
-        max_proj_jump = float(params["max_proj_jump"])
-        cte_gain = float(params["cte_gain"])
         proj_t = self.projection_tracker.project_t(
             self.spline,
             x,
             y,
-            max_jump=max_proj_jump,
+            max_jump=self.max_proj_jump,
             psi=psi,
-            u=u,
-            v=v,
+            u=surge,
+            v=sway,
             dt=dt,
         )
         if proj_t is None:
+            self._publish_zero()
             return
-        proj_sample = self.spline.sample_at_t(proj_t)
-        proj_x, proj_y = proj_sample.point
-        nx, ny = proj_sample.normal
-        cte = (x - proj_x) * nx + (y - proj_y) * ny
-        tx, ty = proj_sample.tangent
-        proj_yaw = path_yaw_from_tangent(tx, ty)
 
-        target_t = self.spline.advance_t(proj_t, lookahead)
-        target_sample = self.spline.sample_at_t(target_t)
-        target_x, target_y = target_sample.point
-
-        to_target_x = target_x - x
-        to_target_y = target_y - y
-        bearing_to_target = math.atan2(to_target_y, to_target_x)
-        # Avoid chasing a lookahead point that is behind the vessel.
-        if (to_target_x * tx + to_target_y * ty) <= 0.0:
-            bearing_to_target = proj_yaw
-        desired_heading = wrap_to_pi(
-            bearing_to_target - math.atan2(cte_gain * cte, lookahead)
+        ref_traj = build_reference_trajectory(
+            self.spline,
+            proj_t,
+            psi,
+            self.ref_speed,
+            self.mpc.horizon_steps,
+            self.mpc.dt,
+            self.base_thrust,
         )
-        heading_error = wrap_to_pi(desired_heading - psi)
+        if not ref_traj:
+            self._publish_zero()
+            return
 
-        base_thrust = float(params["base_thrust"])
-        heading_kp = float(params["heading_kp"])
-        heading_kd = float(params["heading_kd"])
-        max_thrust = float(params["max_thrust"])
-        max_delta = float(params["max_delta"])
+        x0 = np.array([x, y, psi, surge, sway, yaw_rate], dtype=float)
+        u_cmd, solve_time_ms, cost, status, iterations = self.mpc.solve(
+            x0, ref_traj
+        )
 
-        thrust = max(-max_thrust, min(max_thrust, base_thrust))
-        delta = -heading_kp * heading_error + heading_kd * r
-        delta = max(-max_delta, min(max_delta, delta))
+        thrust = float(max(self.thrust_min, min(self.thrust_max, u_cmd[0])))
+        delta = float(max(self.delta_min, min(self.delta_max, u_cmd[1])))
 
+        cmd_msg = RotorCommand()
+        cmd_msg.thrust = thrust
+        cmd_msg.delta = delta
+        self.thrust_pub.publish(cmd_msg)
+
+        ref = ref_traj[0]
         state_msg = ControllerState()
-        state_msg.cte = float(cte)
-        state_msg.heading_error = float(heading_error)
-        state_msg.target_x = float(target_x)
-        state_msg.target_y = float(target_y)
-        state_msg.proj_x = float(proj_x)
-        state_msg.proj_y = float(proj_y)
-        state_msg.proj_yaw = float(proj_yaw)
+        state_msg.ref_x = float(ref.x)
+        state_msg.ref_y = float(ref.y)
+        state_msg.ref_yaw = float(ref.psi)
+        state_msg.ref_u = float(ref.u)
+        state_msg.ref_v = float(ref.v)
+        state_msg.ref_r = float(ref.r)
+        state_msg.cmd_thrust = float(thrust)
+        state_msg.cmd_delta = float(delta)
+        state_msg.solve_time_ms = float(solve_time_ms)
+        state_msg.cost = float(cost)
+        state_msg.status = int(status)
+        state_msg.iter = int(iterations)
         self.state_pub.publish(state_msg)
-
-        msg = RotorCommand()
-        msg.thrust = float(thrust)
-        msg.delta = float(delta)
-        self.thrust_pub.publish(msg)
 
 
 def main(args=None):

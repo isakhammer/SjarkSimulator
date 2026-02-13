@@ -12,16 +12,12 @@ import pytest
 import rclpy
 from sj_msg.msg import BoatState, BsplinePath, ControllerState, RotorCommand
 
-# -1 means yaw is clockwise-positive (legacy NED); set +1 for CCW-positive ENU.
-YAW_SIGN_FACTOR = float(os.environ.get("SJ_YAW_SIGN_FACTOR", "-1.0"))
 STRAIGHT_R_MAX = float(os.environ.get("SJ_STRAIGHT_R_MAX", "0.3"))
 STRAIGHT_PUBLISH_SEC = float(os.environ.get("SJ_STRAIGHT_PUBLISH_SEC", "2.0"))
 CIRCLE_TEST_SEC = float(os.environ.get("SJ_CIRCLE_TEST_SEC", "10.0"))
 CIRCLE_SETTLE_SEC = float(os.environ.get("SJ_CIRCLE_SETTLE_SEC", "3.0"))
 CIRCLE_R_MIN = float(os.environ.get("SJ_CIRCLE_R_MIN", "0.001"))
 CIRCLE_DELTA_MIN = float(os.environ.get("SJ_CIRCLE_DELTA_MIN", "0.0"))
-CIRCLE_CTE_TOL = float(os.environ.get("SJ_CIRCLE_CTE_TOL", "4.0"))
-CIRCLE_ALONG_MIN = float(os.environ.get("SJ_CIRCLE_ALONG_MIN", "0.02"))
 LOG_ENABLED = os.environ.get("SJ_TEST_LOG", "1").strip().lower() not in (
     "0",
     "false",
@@ -130,10 +126,22 @@ def _wait_for_forward_speed_with_path(
                         "r": msg.r,
                         "delta": msg.delta,
                         "thrust": msg.thrust,
-                        "cte": getattr(ctrl, "cte", float("nan"))
+                        "ref_x": getattr(ctrl, "ref_x", float("nan"))
                         if ctrl is not None
                         else float("nan"),
-                        "heading_error": getattr(ctrl, "heading_error", float("nan"))
+                        "ref_y": getattr(ctrl, "ref_y", float("nan"))
+                        if ctrl is not None
+                        else float("nan"),
+                        "ref_yaw": getattr(ctrl, "ref_yaw", float("nan"))
+                        if ctrl is not None
+                        else float("nan"),
+                        "ref_u": getattr(ctrl, "ref_u", float("nan"))
+                        if ctrl is not None
+                        else float("nan"),
+                        "ref_r": getattr(ctrl, "ref_r", float("nan"))
+                        if ctrl is not None
+                        else float("nan"),
+                        "status": getattr(ctrl, "status", float("nan"))
                         if ctrl is not None
                         else float("nan"),
                         "cmd_thrust": getattr(cmd, "thrust", float("nan"))
@@ -209,7 +217,6 @@ def _collect_rotation_stats(
     settle_sec=0.0,
     r_min=0.001,
     delta_min=0.0,
-    cte_tol=None,
 ):
     last_state = {"boat": None, "ctrl": None}
 
@@ -242,8 +249,6 @@ def _collect_rotation_stats(
             ctrl = last_state["ctrl"]
             if boat is None or ctrl is None:
                 continue
-            if cte_tol is not None and abs(ctrl.cte) > cte_tol:
-                continue
             if abs(boat.r) < r_min or abs(boat.delta) < delta_min:
                 continue
             total += 1
@@ -274,7 +279,6 @@ def _collect_rotation_stats(
 def _wait_for_tracking_turn(
     node,
     timeout_sec=8.0,
-    cte_tol=0.5,
     r_min=0.02,
     delta_min=0.02,
 ):
@@ -302,8 +306,6 @@ def _wait_for_tracking_turn(
             ctrl = last_state["ctrl"]
             cmd = last_state["cmd"]
             if boat is None or ctrl is None or cmd is None:
-                continue
-            if abs(ctrl.cte) > cte_tol:
                 continue
             if abs(boat.r) <= r_min:
                 continue
@@ -342,25 +344,22 @@ def _collect_min_abs_r(node, duration_sec):
                     "thrust": msg.thrust,
                     "u": msg.u,
                     "v": msg.v,
-                    "cte": getattr(ctrl, "cte", float("nan"))
+                    "ref_x": getattr(ctrl, "ref_x", float("nan"))
                     if ctrl is not None
                     else float("nan"),
-                    "heading_error": getattr(ctrl, "heading_error", float("nan"))
+                    "ref_y": getattr(ctrl, "ref_y", float("nan"))
                     if ctrl is not None
                     else float("nan"),
-                    "target_x": getattr(ctrl, "target_x", float("nan"))
+                    "ref_yaw": getattr(ctrl, "ref_yaw", float("nan"))
                     if ctrl is not None
                     else float("nan"),
-                    "target_y": getattr(ctrl, "target_y", float("nan"))
+                    "ref_u": getattr(ctrl, "ref_u", float("nan"))
                     if ctrl is not None
                     else float("nan"),
-                    "proj_x": getattr(ctrl, "proj_x", float("nan"))
+                    "ref_r": getattr(ctrl, "ref_r", float("nan"))
                     if ctrl is not None
                     else float("nan"),
-                    "proj_y": getattr(ctrl, "proj_y", float("nan"))
-                    if ctrl is not None
-                    else float("nan"),
-                    "proj_yaw": getattr(ctrl, "proj_yaw", float("nan"))
+                    "status": getattr(ctrl, "status", float("nan"))
                     if ctrl is not None
                     else float("nan"),
                     "cmd_thrust": getattr(cmd, "thrust", float("nan"))
@@ -472,7 +471,6 @@ class TestPathFollowing6DofLaunch(unittest.TestCase):
             settle_sec=CIRCLE_SETTLE_SEC,
             r_min=CIRCLE_R_MIN,
             delta_min=CIRCLE_DELTA_MIN,
-            cte_tol=CIRCLE_CTE_TOL,
         )
         self.assertGreater(
             stats["total"],

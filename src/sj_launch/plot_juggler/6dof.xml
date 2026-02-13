@@ -106,6 +106,21 @@
     </DockSplitter>
    </Container>
   </Tab>
+  <Tab tab_name="mpc" containers="1">
+   <Container>
+    <DockSplitter orientation="-" count="1" sizes="1">
+     <DockArea name="...">
+      <plot mode="TimeSeries" flip_x="false" line_width="1.0" flip_y="false">
+       <range top="1.000000" right="1.000000" bottom="0.000000" left="0.000000"/>
+       <limitY/>
+       <curve name="/controller_ns/controller_state/solve_time_ms" color="#1f77b4"/>
+       <curve name="/controller_ns/controller_state/cost" color="#d62728"/>
+       <curve name="/controller_ns/controller_state/status" color="#ff7f0e"/>
+      </plot>
+     </DockArea>
+    </DockSplitter>
+   </Container>
+  </Tab>
   <currentTabIndex index="0"/>
  </tabbed_widget>
  <use_relative_time_offset enabled="1"/>

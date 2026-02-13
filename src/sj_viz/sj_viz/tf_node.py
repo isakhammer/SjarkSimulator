@@ -44,7 +44,7 @@ class BoatTfBroadcaster(Node):
         self.tf_broadcaster.sendTransform(t)
 
     def controller_state_cb(self, msg):
-        yaw = float(msg.proj_yaw)
+        yaw = float(msg.ref_yaw)
         if self.flip_tf_yaw:
             yaw = -yaw
         qz = float(math.sin(yaw / 2.0))
@@ -54,8 +54,8 @@ class BoatTfBroadcaster(Node):
         t.header.stamp = self.get_clock().now().to_msg()
         t.header.frame_id = self.map_frame
         t.child_frame_id = self.frenet_frame
-        t.transform.translation.x = float(msg.proj_x)
-        t.transform.translation.y = float(msg.proj_y)
+        t.transform.translation.x = float(msg.ref_x)
+        t.transform.translation.y = float(msg.ref_y)
         t.transform.translation.z = 0.0
         t.transform.rotation.z = qz
         t.transform.rotation.w = qw
