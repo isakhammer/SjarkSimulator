@@ -125,8 +125,12 @@ class MpcController:
         u = ca.SX.sym("u", 2)
         xdot = ca.SX.sym("xdot", 6)
 
-        x_pos, y_pos, psi, surge, sway, yaw_rate = x
-        thrust, delta = u
+        psi = x[2]
+        surge = x[3]
+        sway = x[4]
+        yaw_rate = x[5]
+        thrust = u[0]
+        delta = u[1]
 
         m = self.model_params["m"]
         Iz = self.model_params["Iz"]
@@ -160,7 +164,10 @@ class MpcController:
 
         ocp = AcadosOcp()
         ocp.model = model
-        ocp.dims.N = self.horizon_steps
+        if hasattr(ocp.solver_options, "N"):
+            ocp.solver_options.N = self.horizon_steps
+        elif hasattr(ocp.solver_options, "N_horizon"):
+            ocp.solver_options.N_horizon = self.horizon_steps
 
         ocp.cost.cost_type = "NONLINEAR_LS"
         ocp.cost.cost_type_e = "NONLINEAR_LS"
@@ -200,6 +207,7 @@ class MpcController:
         ocp.constraints.lbu = np.array([self.thrust_min, self.delta_min])
         ocp.constraints.ubu = np.array([self.thrust_max, self.delta_max])
         ocp.constraints.idxbu = np.array([0, 1], dtype=int)
+        ocp.constraints.x0 = np.zeros(6)
 
         ocp.solver_options.tf = float(self.horizon_steps) * self.dt
         ocp.solver_options.qp_solver = "PARTIAL_CONDENSING_HPIPM"

@@ -47,6 +47,7 @@ def generate_test_description():
         {"acados_node": acados_node},
     )
 
+
 class TestAcadosSmokeNode(unittest.TestCase):
     def test_acados_node_exits_cleanly(self, proc_info, acados_node):
         proc_info.assertWaitForShutdown(process=acados_node, timeout=60)

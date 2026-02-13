@@ -39,6 +39,10 @@ if(BUILD_TESTING)
 
   ament_add_pytest_test(test_mpc_controller test/test_mpc_controller.py)
   ament_add_pytest_test(
+    test_controller_command_safety
+    test/test_controller_command_safety.py
+  )
+  ament_add_pytest_test(
     test_acados_smoke_node_launch
     test/test_acados_smoke_node_launch.py
   )

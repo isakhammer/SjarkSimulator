@@ -15,6 +15,22 @@ from sj_utils.ros_params import load_ros_params
 from sj_msg.msg import BoatState, BsplinePath, ControllerState, RotorCommand
 
 
+def clamp_rotor_command(
+    u_cmd: np.ndarray,
+    status: int,
+    thrust_min: float,
+    thrust_max: float,
+    delta_min: float,
+    delta_max: float,
+) -> tuple[float, float]:
+    if int(status) != 0 or not np.all(np.isfinite(u_cmd)):
+        return 0.0, 0.0
+
+    thrust = float(max(thrust_min, min(thrust_max, u_cmd[0])))
+    delta = float(max(delta_min, min(delta_max, u_cmd[1])))
+    return thrust, delta
+
+
 class ControllerNode(Node):
     def __init__(self):
         super().__init__("mpc_controller")
@@ -101,6 +117,7 @@ class ControllerNode(Node):
         self.projection_tracker = ProjectionTracker()
         self._path_signature = None
         self._last_time = None
+        self._last_solver_status = 0
         self.get_logger().info("Boat MPC controller started")
 
     def state_callback(self, msg: BoatState) -> None:
@@ -193,8 +210,19 @@ class ControllerNode(Node):
             x0, ref_traj
         )
 
-        thrust = float(max(self.thrust_min, min(self.thrust_max, u_cmd[0])))
-        delta = float(max(self.delta_min, min(self.delta_max, u_cmd[1])))
+        thrust, delta = clamp_rotor_command(
+            u_cmd,
+            status,
+            self.thrust_min,
+            self.thrust_max,
+            self.delta_min,
+            self.delta_max,
+        )
+        if int(status) != 0 and self._last_solver_status == 0:
+            self.get_logger().warn(
+                f"MPC solve failed (status={int(status)}), publishing zero command"
+            )
+        self._last_solver_status = int(status)
 
         cmd_msg = RotorCommand()
         cmd_msg.thrust = thrust
