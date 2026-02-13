@@ -2,6 +2,122 @@
 
 Priorities and work items for the simulation + control stack.
 
+## P0: MPC stability and correctness
+
+Goal: make the acados-backed MPC reliable in tests and runtime.
+
+- Fix CasADi state/control indexing in model construction in `src/sj_controller/sj_controller/mpc.py`.
+- Replace iterable unpacking with indexed symbol access (`x[0]..x[5]`, `u[0]..u[1]`).
+
+Acceptance checks
+- `test_mpc_controller` passes in Docker.
+- MPC solver is constructed without CasADi iteration exceptions.
+
+## P0: Runtime safe fallback on solver failure
+
+Goal: avoid publishing potentially invalid control when solver status is non-zero.
+
+- In `src/sj_controller/sj_controller/controller_node.py`, guard command publishing on `status`.
+- Publish safe fallback command (zero thrust/delta) when solve fails.
+- Keep `ControllerState.status` visible for diagnostics.
+
+Acceptance checks
+- On forced solve failure, command topic remains finite and safe.
+- Controller recovers cleanly when solver returns to success.
+
+## P1: Remove deprecated acados horizon API usage
+
+Goal: reduce warnings and future compatibility risk.
+
+- Migrate from `ocp.dims.N` to `ocp.solver_options.N_horizon` in `src/sj_controller/sj_controller/mpc.py`.
+- Ensure all horizon-dependent logic uses one consistent field.
+
+Acceptance checks
+- No deprecation warning about `AcadosOcpDims.N` during smoke tests.
+
+## P1: Strengthen MPC regression tests
+
+Goal: verify behavior, not only finite outputs.
+
+- Extend `src/sj_controller/test/test_mpc_controller.py` with trajectory quality assertions.
+- Assert bounded controls and short-horizon tracking trend (error decreases).
+- Add a non-trivial path case (e.g. curved segment) to catch sign/convention issues.
+
+Acceptance checks
+- Tests fail on clear regressions in control quality and pass on expected behavior.
+
+## P2: Add repeatable MPC benchmark gate
+
+Goal: track performance drift and numerical stability over time.
+
+- Use `scripts/mpc_fossen_benchmark.py` as a regression benchmark.
+- Record baseline solve time/cost metrics and define tolerances.
+- Add optional CI job or local script target for benchmark checks.
+
+Acceptance checks
+- Benchmark reports are reproducible and flag meaningful performance regressions.
+
+## P0: Improve default planner track (challenge profile)
+
+Goal: use a richer default path that exposes controller weaknesses early.
+
+- Make default planner path type a dedicated `CHALLENGE` track.
+- Include required behaviors in one closed course:
+  - pronounced U-turn
+  - long high-speed straight sections
+  - unstable S-turn transitions
+  - slow curvy turn segments
+- Keep existing path types for isolated testing and tuning.
+- Add regression metrics for the default track so changes are measurable.
+
+Acceptance checks
+- `sim_controller_6dof_launch` defaults to `CHALLENGE`.
+- The path is closed, smooth, and publishable as `BsplinePath`.
+- End-to-end 6-DOF controller run shows all required behavior categories in one lap.
+
+## P0: MPC model and solver tuning
+
+Goal: identify a robust plant model and acados configuration with best tracking/stability tradeoff.
+
+- Define candidate MPC models:
+  - kinematic 3-DOF baseline
+  - dynamic 3-DOF (Fossen-style) as primary candidate
+  - optional reduced 6-DOF comparison model
+- Identify/tune model parameters from sim logs:
+  - `m, Iz, Xu, Xuu, Yv, Yr, Nv, Nr, l`
+- Tune acados solver options:
+  - `nlp_solver_type` (`SQP_RTI` vs `SQP`)
+  - `qp_solver` and condensing settings
+  - integrator type/stages/steps
+  - warm-start strategy and iteration limits
+- Tune objective and constraints:
+  - state/input/terminal weights
+  - thrust/delta bounds and rate limits
+- Run benchmark matrix across scenarios:
+  - path types: `STRAIGHT`, `CIRCLE`, `SQUIRCLE`, `COMPLEX`
+  - multiple reference speeds and disturbance levels
+- Select and freeze a default configuration based on metrics.
+
+Experiment template
+- Cases:
+  - 4 path types x 3 speeds x 2 disturbance levels
+- Metrics:
+  - mean/max cross-track error
+  - mean/max heading error
+  - control smoothness (delta/thrust rate and variance)
+  - solve time (mean/p95/max)
+  - solver nonzero-status rate
+- Pass/fail thresholds (initial targets):
+  - nonzero-status rate <= 1%
+  - p95 solve time <= control period
+  - max cross-track error <= scenario-specific bounds
+  - heading error and control smoothness within agreed limits
+
+Acceptance checks
+- Chosen model + options documented in repo with rationale.
+- Results are reproducible from scripted benchmark runs.
+- Default configuration passes the defined regression scenarios.
+
 ## P0: 3-DOF monohull sim + steerable stern rotor (MVP)
 
 Goal: replace the current sim with a monohull 3-DOF model and a single stern rotor/propulsor that can steer over a 180° sweep (assume -90°..+90° about the hull x-axis).

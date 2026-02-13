@@ -25,6 +25,7 @@ setup(
     entry_points={
         'console_scripts': [
             'controller_node = sj_controller.controller_node:main',
+            'acados_smoke_node = sj_controller.acados_smoke_node:main',
         ],
     },
 )

@@ -49,8 +49,8 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument(
             "path_type",
-            default_value="SQUARE_SINUS",
-            description="Planner path type (CIRCLE, SQUARE_SINUS, STRAIGHT, SQUIRCLE, COMPLEX).",
+            default_value="CHALLENGE",
+            description="Planner path type (CHALLENGE, CIRCLE, SQUARE_SINUS, STRAIGHT, SQUIRCLE, COMPLEX).",
         ),
         Node(
             package='sj_controller',

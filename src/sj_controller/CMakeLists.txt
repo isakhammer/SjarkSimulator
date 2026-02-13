@@ -19,6 +19,11 @@ install(PROGRAMS
   DESTINATION lib/${PROJECT_NAME}
   RENAME controller_node)
 
+install(PROGRAMS
+  sj_controller/acados_smoke_node.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME acados_smoke_node)
+
 
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
@@ -33,6 +38,10 @@ if(BUILD_TESTING)
   ament_lint_auto_find_test_dependencies()
 
   ament_add_pytest_test(test_mpc_controller test/test_mpc_controller.py)
+  ament_add_pytest_test(
+    test_acados_smoke_node_launch
+    test/test_acados_smoke_node_launch.py
+  )
 endif()
 
 ament_package()
