@@ -108,10 +108,11 @@ Visualization Manager:
         Value: /viz/path_trace
       Value: true
     - Class: rviz_default_plugins/Marker
-      Enabled: false
-      Name: Marker
+      Enabled: true
+      Name: MPCHeading
       Namespaces:
-        {}
+        mpc_heading: true
+        mpc_status: true
       Topic:
         Depth: 5
         Durability Policy: Volatile
@@ -119,7 +120,7 @@ Visualization Manager:
         History Policy: Keep Last
         Reliability Policy: Reliable
         Value: /viz/heading_marker
-      Value: false
+      Value: true
     - Class: rviz_default_plugins/Marker
       Enabled: true
       Name: MPCRef
@@ -150,14 +151,10 @@ Visualization Manager:
       Enabled: true
       Frame Timeout: 15
       Frames:
-        All Enabled: true
+        All Enabled: false
         base_link:
           Value: true
-        hull_marker:
-          Value: true
         map:
-          Value: true
-        path_frenet:
           Value: true
       Marker Scale: 3
       Name: TF
@@ -165,18 +162,15 @@ Visualization Manager:
       Show Axes: true
       Show Names: false
       Tree:
-        base_link:
-          hull_marker:
-            {}
         map:
-          path_frenet:
+          base_link:
             {}
       Update Interval: 0
       Value: true
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48
-    Fixed Frame: base_link
+    Fixed Frame: map
     Frame Rate: 30
   Name: root
   Tools:

@@ -21,8 +21,6 @@ class BoatVisualizer(Node):
         self.declare_parameter("samples_per_meter", 4.0)
         self.declare_parameter("map_frame", "map")
         self.declare_parameter("base_frame", "base_link")
-        self.declare_parameter("frenet_frame", "path_frenet")
-        self.declare_parameter("flip_tf_yaw", False)
         self.declare_parameter("convert_legacy_ned_to_enu", False)
         self.declare_parameter("use_urdf", False)
         self.declare_parameter("urdf_path", "/root/code/src/sj_launch/urdf/boat.urdf")
@@ -45,8 +43,6 @@ class BoatVisualizer(Node):
         self.declare_parameter("debug_marker_head_length", 0.12)
         self.map_frame = str(self.get_parameter("map_frame").value)
         self.base_frame = str(self.get_parameter("base_frame").value)
-        self.frenet_frame = str(self.get_parameter("frenet_frame").value)
-        self.flip_tf_yaw = bool(self.get_parameter("flip_tf_yaw").value)
         self.convert_legacy_ned_to_enu = bool(
             self.get_parameter("convert_legacy_ned_to_enu").value
         )
@@ -73,6 +69,9 @@ class BoatVisualizer(Node):
         self.pub_boat = self.create_publisher(Marker, "/viz/boat_marker", 10)
         self.pub_planner_path = self.create_publisher(Marker, "/viz/path", 10)
         self.pub_mpc_ref = self.create_publisher(Marker, "/viz/mpc_ref", 10)
+        self.pub_heading_marker = self.create_publisher(
+            Marker, "/viz/heading_marker", 10
+        )
         self.pub_debug_markers = self.create_publisher(
             MarkerArray, "/viz/debug_markers", 10
         )
@@ -291,9 +290,10 @@ class BoatVisualizer(Node):
         if self.last_pose is None:
             return
 
+        stamp = self.get_clock().now().to_msg()
         ref = Marker()
         ref.header.frame_id = self.map_frame
-        ref.header.stamp = self.get_clock().now().to_msg()
+        ref.header.stamp = stamp
         ref.ns = "mpc_ref"
         ref.id = 0
         ref.type = Marker.SPHERE
@@ -314,6 +314,65 @@ class BoatVisualizer(Node):
         ref.pose.position.z = 0.0
         ref.pose.orientation.w = 1.0
         self.pub_mpc_ref.publish(ref)
+
+        heading = Marker()
+        heading.header.frame_id = self.map_frame
+        heading.header.stamp = stamp
+        heading.ns = "mpc_heading"
+        heading.id = 0
+        heading.type = Marker.ARROW
+        heading.action = Marker.ADD
+        heading.scale.x = 0.05
+        heading.scale.y = 0.1
+        heading.scale.z = 0.2
+        if int(msg.status) == 0:
+            heading.color.r = 0.1
+            heading.color.g = 0.8
+            heading.color.b = 1.0
+        else:
+            heading.color.r = 1.0
+            heading.color.g = 0.2
+            heading.color.b = 0.2
+        heading.color.a = 1.0
+
+        dir_world = np.array(
+            [math.cos(float(msg.ref_yaw)), math.sin(float(msg.ref_yaw)), 0.0],
+            dtype=float,
+        )
+        if self.convert_legacy_ned_to_enu:
+            dir_world = self._legacy_ned_to_enu_vec(dir_world)
+        p0 = Point()
+        p0.x = float(ref_x)
+        p0.y = float(ref_y)
+        p0.z = 0.05
+        p1 = Point()
+        p1.x = float(ref_x + dir_world[0] * 1.5)
+        p1.y = float(ref_y + dir_world[1] * 1.5)
+        p1.z = 0.05
+        heading.points = [p0, p1]
+        self.pub_heading_marker.publish(heading)
+
+        status_text = Marker()
+        status_text.header.frame_id = self.map_frame
+        status_text.header.stamp = stamp
+        status_text.ns = "mpc_status"
+        status_text.id = 0
+        status_text.type = Marker.TEXT_VIEW_FACING
+        status_text.action = Marker.ADD
+        status_text.scale.z = 0.35
+        status_text.color.r = 1.0
+        status_text.color.g = 1.0
+        status_text.color.b = 1.0
+        status_text.color.a = 0.95
+        status_text.pose.position.x = float(ref_x)
+        status_text.pose.position.y = float(ref_y)
+        status_text.pose.position.z = 1.0
+        status_text.pose.orientation.w = 1.0
+        status_text.text = (
+            f"status={int(msg.status)} iter={int(msg.iter)} "
+            f"solve_ms={float(msg.solve_time_ms):.1f}"
+        )
+        self.pub_heading_marker.publish(status_text)
 
     def state_cb(self, msg):
         stamp = msg.header.stamp

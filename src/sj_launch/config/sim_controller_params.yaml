@@ -4,6 +4,7 @@ controller_node:
     mpc_dt: 0.1
     horizon_steps: 20
     ref_speed: 0.8
+    reference_lookahead_m: -1.0
     base_thrust: 15.0
     thrust_min: -30.0
     thrust_max: 30.0
@@ -21,6 +22,7 @@ controller_node:
     Nv: 5.0
     Nr: 40.0
     l: 0.5
+    model_use_coupling: false
     weight_x: 20.0
     weight_y: 20.0
     weight_psi: 5.0
@@ -58,3 +60,9 @@ viz_node:
     use_urdf: true
     urdf_path: /root/code/src/sj_launch/urdf/boat.urdf
     debug_marker_z_offset: 4.0
+
+tf_node:
+  ros__parameters:
+    map_frame: map
+    base_frame: base_link
+    convert_legacy_ned_to_enu: false

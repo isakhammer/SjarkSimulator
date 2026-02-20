@@ -4,16 +4,48 @@ source /root/code/install/setup.bash
 alias so='source /root/.bashrc'
 alias cbs='colcon build --symlink-install'
 # alias cb='colcon build'
-alias pyfast='cd /root/code/src/sj_utils && pytest test'
+pyfast() {
+  cd /root/code/src/sj_utils && pytest test
+}
 
 # TODO: Add a separate alias to run pytest across all ROS 2 packages.
 alias bo='sudo bash build_overview_docker.sh'
-alias cb='cd /root/code/ && colcon build --symlink-install && so'
-alias cbb='cd /root/code/ && colcon build --symlink-install && pyfast && so'
-alias cbbb='cd /root/code/ && rm -rf build install log src/*/build src/*/install src/*/log && colcon build --symlink-install && pyfast && so'
 alias clean_ws='cd /root/code/ && rm -rf build install log src/*/build src/*/install src/*/log'
 
+ensure_numpy_headers() {
+  if [[ -d /usr/include/numpy ]]; then
+    return 0
+  fi
+  for candidate in \
+    /usr/local/lib/python3.10/dist-packages/numpy/_core/include/numpy \
+    /usr/local/lib/python3.10/dist-packages/numpy/core/include/numpy \
+    /usr/lib/python3/dist-packages/numpy/core/include/numpy; do
+    if [[ -d "${candidate}" ]]; then
+      ln -s "${candidate}" /usr/include/numpy
+      return 0
+    fi
+  done
+  echo "warning: numpy headers not found; rosidl python generation may fail" >&2
+  return 1
+}
+
+cb() {
+  ensure_numpy_headers
+  cd /root/code/ && colcon build --symlink-install && source /root/.bashrc
+}
+
+cbb() {
+  ensure_numpy_headers
+  cd /root/code/ && colcon build --symlink-install && pyfast && source /root/.bashrc
+}
+
+cbbb() {
+  ensure_numpy_headers
+  cd /root/code/ && rm -rf build install log src/*/build src/*/install src/*/log && colcon build --symlink-install && pyfast && source /root/.bashrc
+}
+
 ct() {
+  ensure_numpy_headers
   cd /root/code/
   colcon build --symlink-install
   colcon test
@@ -28,41 +60,61 @@ alias lc='ros2 launch sj_launch controller_launch.py'
 
 lsc () {
   local path_type=""
+  local rviz="false"
+  local plotjuggler="false"
   for arg in "$@"; do
     case "$arg" in
       --PATH=*)
         path_type="${arg#--PATH=}"
         ;;
-      --PATH)
-        shift
-        path_type="$1"
+      --RVIZ|--rviz)
+        rviz="true"
+        ;;
+      --NO-RVIZ|--no-rviz)
+        rviz="false"
+        ;;
+      --PLOTJUGGLER|--plotjuggler)
+        plotjuggler="true"
+        ;;
+      --NO-PLOTJUGGLER|--no-plotjuggler)
+        plotjuggler="false"
         ;;
     esac
   done
   if [ -n "$path_type" ]; then
-    ros2 launch sj_launch sim_controller_launch.py path_type:="$path_type"
+    ros2 launch sj_launch sim_controller_launch.py path_type:="$path_type" rviz:="$rviz" plotjuggler:="$plotjuggler"
   else
-    ros2 launch sj_launch sim_controller_launch.py
+    ros2 launch sj_launch sim_controller_launch.py rviz:="$rviz" plotjuggler:="$plotjuggler"
   fi
 }
 
 lsc6 () {
   local path_type=""
+  local rviz="false"
+  local plotjuggler="false"
   for arg in "$@"; do
     case "$arg" in
       --PATH=*)
         path_type="${arg#--PATH=}"
         ;;
-      --PATH)
-        shift
-        path_type="$1"
+      --RVIZ|--rviz)
+        rviz="true"
+        ;;
+      --NO-RVIZ|--no-rviz)
+        rviz="false"
+        ;;
+      --PLOTJUGGLER|--plotjuggler)
+        plotjuggler="true"
+        ;;
+      --NO-PLOTJUGGLER|--no-plotjuggler)
+        plotjuggler="false"
         ;;
     esac
   done
   if [ -n "$path_type" ]; then
-    ros2 launch sj_launch sim_controller_6dof_launch.py path_type:="$path_type"
+    ros2 launch sj_launch sim_controller_6dof_launch.py path_type:="$path_type" rviz:="$rviz" plotjuggler:="$plotjuggler"
   else
-    ros2 launch sj_launch sim_controller_6dof_launch.py
+    ros2 launch sj_launch sim_controller_6dof_launch.py rviz:="$rviz" plotjuggler:="$plotjuggler"
   fi
 }
 

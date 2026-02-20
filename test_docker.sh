@@ -17,7 +17,25 @@ run_docker_tests() {
     -v "$(pwd)/:/root/code" \
     -w /root/code \
     "$image_name" \
-    bash -lc 'source /root/code/common_scripts.sh && if [[ $# -eq 0 ]]; then ct; else colcon test "$@" && colcon test-result --verbose; fi' -- "$@"
+    bash -lc '
+      if [[ ! -d /usr/include/numpy ]]; then
+        for candidate in \
+          /usr/local/lib/python3.10/dist-packages/numpy/_core/include/numpy \
+          /usr/local/lib/python3.10/dist-packages/numpy/core/include/numpy \
+          /usr/lib/python3/dist-packages/numpy/core/include/numpy; do
+          if [[ -d "${candidate}" ]]; then
+            ln -s "${candidate}" /usr/include/numpy
+            break
+          fi
+        done
+      fi
+      source /root/code/common_scripts.sh
+      if [[ $# -eq 0 ]]; then
+        ct
+      else
+        colcon test "$@" && colcon test-result --verbose
+      fi
+    ' -- "$@"
 }
 
 run_overview_build() {

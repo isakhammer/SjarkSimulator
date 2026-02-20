@@ -2,6 +2,120 @@
 
 Priorities and work items for the simulation + control stack.
 
+## P0: Phased reliability test system (<= 1 minute fast gate)
+
+Goal: establish a deterministic, phase-based quality gate that runs in under
+one minute while still covering controller/simulator behavior.
+
+Phases
+- Fundamental performance (very low level):
+  - Validate Fossen math invariants (Coriolis skew symmetry, energy-preserving form).
+  - Validate MPC reference generation properties (finite refs, yaw unwrapping continuity, curvature-driven yaw-rate sign consistency).
+- Critical performance (must work to operate):
+  - Validate bounded and finite control output on straight path.
+  - Validate straight-line forward propulsion with low undesired yaw/sway.
+  - Validate command safety fallback and actuator bounds.
+- Advanced performance (complex behavior):
+  - Validate turning-direction consistency under steerable stern rotor.
+  - Validate curved-path steering activity and short-horizon tracking trend.
+
+Implementation tasks
+- Maintain deterministic unit/integration-style tests in:
+  - `src/sj_controller/test/test_mpc_phases.py`
+  - `src/sj_sim/test/test_fossen_phases.py`
+- Keep launch tests as extended coverage, but not part of the fast gate.
+- Add a dedicated fast runner:
+  - `scripts/test_phased_fast.sh`
+  - Runtime budget controlled by `SJ_FAST_MAX_SEC` (default `60`).
+
+Acceptance checks
+- `scripts/test_phased_fast.sh` passes and stays within the configured runtime budget.
+- Failures localize clearly by phase (`fundamental`, `critical`, `advanced`).
+- Launch tests remain available for full-system validation without blocking the fast gate.
+
+## P0: Complete safety analysis before test-time reduction
+
+Goal: perform a complete analysis of the controller+sim system so we can safely
+reduce runtime while still preserving reliable fault detection.
+
+Decision to validate
+- Candidate replacement for a single 30s circular test:
+  - 10s aggressive right turn (stress settling/transient behavior)
+  - 10s straight segment (recovery + heading stabilization)
+  - 10s left turn (sign symmetry and opposite-direction control authority)
+
+Analysis plan
+- Build a baseline dataset from current long tests (30s circle left, existing
+  launch coverage) across multiple seeds/runs.
+- Build a candidate dataset from the 3x10s mixed protocol above.
+- Compare detection power:
+  - Which known regressions are caught by baseline vs candidate.
+  - False-pass risk for each protocol.
+- Compare stability:
+  - Run-to-run variance in pass/fail metrics.
+  - Sensitivity to startup jitter and solver warmup.
+- Compare cost:
+  - Wall-clock runtime and package-level bottlenecks.
+
+Required metrics (same for baseline and candidate)
+- Control/solver safety:
+  - solver nonzero-status rate
+  - finite command/state ratio
+  - command saturation ratio
+- Path-following quality:
+  - cross-track error mean/max
+  - heading error mean/max
+  - forward-speed floor violations
+- Dynamics consistency:
+  - yaw-rate sign consistency in turns
+  - steering-to-yaw coupling consistency
+  - settle time after aggressive steering
+
+Acceptance checks
+- Candidate protocol runtime <= current runtime target.
+- Candidate catches >= 95% of regressions caught by baseline.
+- Candidate adds no statistically significant increase in flaky failures.
+- Safety metrics remain within existing operational thresholds.
+
+Deliverables
+- One-page comparison summary (baseline vs candidate).
+- Final recommended fast protocol and thresholds.
+- Updated automated tests and runtime gate in `test_docker.sh`/fast runner.
+
+## P0: Circle benchmark with fail-fast + full-lap modes
+
+Goal: detect circle-tracking regressions early, and benchmark full-lap quality
+without wasting runtime on obviously failing runs.
+
+Benchmark modes
+- Fast fail-fast gate (required):
+  - Stop early when circle run is clearly failing in real time.
+  - Emit explicit reason:
+    - too slow progress toward full lap
+    - off-track radial error
+- Full-lap quality benchmark (opt-in):
+  - Run until full-lap completion target window.
+  - Report lap completion and quality metrics.
+
+Implementation targets
+- Extend launch tests:
+  - `src/sj_launch/test/test_path_following_3dof_launch.py`
+  - `src/sj_launch/test/test_path_following_6dof_launch.py`
+- Keep full-lap benchmark opt-in via environment variable:
+  - `SJ_ENABLE_FULL_CIRCLE_TEST=1`
+
+Required metrics
+- Angular progress around circle (rad).
+- Direction consistency ratio.
+- Lap closure distance from start (m).
+- Mean and p95 radial tracking error (m).
+- Early-stop reason categorization (slow progress vs off-track).
+
+Acceptance checks
+- Fast mode fails early with clear message when run is obviously bad.
+- Full-lap mode can be enabled independently for deeper benchmarking.
+- Default CI/headless suite remains stable when full-lap mode is disabled.
+
 ## P0: MPC stability and correctness
 
 Goal: make the acados-backed MPC reliable in tests and runtime.

@@ -1,6 +1,7 @@
 import math
 import os
 import time
+import warnings
 from dataclasses import dataclass
 from typing import List
 
@@ -95,6 +96,32 @@ class MpcController:
         self.weight_v_terminal = float(params["weight_v_terminal"])
         self.weight_r_terminal = float(params["weight_r_terminal"])
 
+        self.tube_enable = bool(params.get("tube_enable", False))
+        self.v_abs_max = float(params.get("v_abs_max", 0.0))
+        self.r_abs_max = float(params.get("r_abs_max", 0.0))
+
+        # Linear tube feedback: u = v + K * (x_actual - x_nominal).
+        # State ordering is [x, y, psi, u, v, r].
+        self.k_fb = np.zeros((2, 6), dtype=float)
+        self.k_fb[0, 3] = float(params.get("tube_k_thrust_u", -4.0))
+        self.k_fb[0, 4] = float(params.get("tube_k_thrust_v", -1.0))
+        self.k_fb[1, 2] = float(params.get("tube_k_delta_psi", -0.35))
+        self.k_fb[1, 4] = float(params.get("tube_k_delta_v", -0.05))
+        self.k_fb[1, 5] = float(params.get("tube_k_delta_r", -0.08))
+
+        # Conservative error bounds used for input/state tightening.
+        self.e_max = np.array(
+            [
+                float(params.get("tube_e_x_max", 1.5)),
+                float(params.get("tube_e_y_max", 1.5)),
+                float(params.get("tube_e_psi_max", 0.4)),
+                float(params.get("tube_e_u_max", 0.5)),
+                float(params.get("tube_e_v_max", 0.3)),
+                float(params.get("tube_e_r_max", 0.4)),
+            ],
+            dtype=float,
+        )
+
         self.model_params = {
             "m": float(params["m"]),
             "Iz": float(params["Iz"]),
@@ -106,6 +133,9 @@ class MpcController:
             "Nr": float(params["Nr"]),
             "l": float(params["l"]),
         }
+        # Keep a simpler default prediction model for robustness/maintainability.
+        # Cross-coupling can be re-enabled for higher-fidelity tuning.
+        self.model_use_coupling = bool(params.get("model_use_coupling", False))
 
         acados_source = str(params.get("acados_source_dir", "/opt/acados"))
         os.environ.setdefault("ACADOS_SOURCE_DIR", acados_source)
@@ -150,8 +180,10 @@ class MpcController:
         force_y = thrust * ca.sin(delta)
         moment_n = -rotor_arm * force_y
 
-        du = (force_x - Xu * surge - Xuu * ca.fabs(surge) * surge + m * sway * yaw_rate) / m
-        dv = (force_y - Yv * sway - Yr * yaw_rate - m * surge * yaw_rate) / m
+        coupling_du = m * sway * yaw_rate if self.model_use_coupling else 0.0
+        coupling_dv = -m * surge * yaw_rate if self.model_use_coupling else 0.0
+        du = (force_x - Xu * surge - Xuu * ca.fabs(surge) * surge + coupling_du) / m
+        dv = (force_y - Yv * sway - Yr * yaw_rate + coupling_dv) / m
         dr = (moment_n - Nv * sway - Nr * yaw_rate) / Iz
 
         f_expl = ca.vertcat(dx, dy, dpsi, du, dv, dr)
@@ -168,6 +200,8 @@ class MpcController:
             ocp.solver_options.N = self.horizon_steps
         elif hasattr(ocp.solver_options, "N_horizon"):
             ocp.solver_options.N_horizon = self.horizon_steps
+        else:
+            raise AttributeError("acados solver options missing N/N_horizon")
 
         ocp.cost.cost_type = "NONLINEAR_LS"
         ocp.cost.cost_type_e = "NONLINEAR_LS"
@@ -204,9 +238,54 @@ class MpcController:
         ocp.cost.yref = np.zeros(8)
         ocp.cost.yref_e = np.zeros(6)
 
-        ocp.constraints.lbu = np.array([self.thrust_min, self.delta_min])
-        ocp.constraints.ubu = np.array([self.thrust_max, self.delta_max])
+        margins = np.zeros(2, dtype=float)
+        if self.tube_enable:
+            margins = np.abs(self.k_fb) @ self.e_max
+
+        tightened_lbu = np.array(
+            [self.thrust_min + margins[0], self.delta_min + margins[1]], dtype=float
+        )
+        tightened_ubu = np.array(
+            [self.thrust_max - margins[0], self.delta_max - margins[1]], dtype=float
+        )
+        if np.any(tightened_lbu >= tightened_ubu):
+            raise ValueError(
+                "Tube tightening leaves empty input set. Reduce tube gains/error bounds."
+            )
+
+        ocp.constraints.lbu = tightened_lbu
+        ocp.constraints.ubu = tightened_ubu
         ocp.constraints.idxbu = np.array([0, 1], dtype=int)
+
+        idxbx = []
+        lbx = []
+        ubx = []
+        if self.v_abs_max > 0.0:
+            v_margin = self.e_max[4] if self.tube_enable else 0.0
+            v_limit = self.v_abs_max - v_margin
+            if v_limit <= 0.0:
+                raise ValueError("Tube tightening leaves empty sway-velocity bound.")
+            idxbx.append(4)
+            lbx.append(-v_limit)
+            ubx.append(v_limit)
+        if self.r_abs_max > 0.0:
+            r_margin = self.e_max[5] if self.tube_enable else 0.0
+            r_limit = self.r_abs_max - r_margin
+            if r_limit <= 0.0:
+                raise ValueError("Tube tightening leaves empty yaw-rate bound.")
+            idxbx.append(5)
+            lbx.append(-r_limit)
+            ubx.append(r_limit)
+        if idxbx:
+            idxbx_np = np.array(idxbx, dtype=int)
+            lbx_np = np.array(lbx, dtype=float)
+            ubx_np = np.array(ubx, dtype=float)
+            ocp.constraints.idxbx = idxbx_np
+            ocp.constraints.lbx = lbx_np
+            ocp.constraints.ubx = ubx_np
+            ocp.constraints.idxbx_e = idxbx_np.copy()
+            ocp.constraints.lbx_e = lbx_np.copy()
+            ocp.constraints.ubx_e = ubx_np.copy()
         ocp.constraints.x0 = np.zeros(6)
 
         ocp.solver_options.tf = float(self.horizon_steps) * self.dt
@@ -221,8 +300,66 @@ class MpcController:
 
         ocp.code_export_directory = self.code_export_dir
         json_file = os.path.join(self.code_export_dir, "acados_ocp.json")
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                message=r"Call to deprecated function \(or staticmethod\) N\..*",
+                category=DeprecationWarning,
+            )
+            return AcadosOcpSolver(ocp, json_file=json_file)
 
-        return AcadosOcpSolver(ocp, json_file=json_file)
+    def apply_tube_feedback(self, u_nominal: np.ndarray, state_error: np.ndarray) -> np.ndarray:
+        u_nom = np.asarray(u_nominal, dtype=float).reshape(2,)
+        if not self.tube_enable:
+            return u_nom
+
+        e = np.asarray(state_error, dtype=float).reshape(6,)
+        return u_nom + (self.k_fb @ e)
+
+    def predict_next_state(
+        self, x: np.ndarray, u_cmd: np.ndarray, dt: float | None = None
+    ) -> np.ndarray:
+        dt_use = self.dt if dt is None else float(dt)
+        state = np.asarray(x, dtype=float).reshape(6,).copy()
+        cmd = np.asarray(u_cmd, dtype=float).reshape(2,)
+
+        psi = float(state[2])
+        surge = float(state[3])
+        sway = float(state[4])
+        yaw_rate = float(state[5])
+        thrust = float(cmd[0])
+        delta = float(cmd[1])
+
+        m = self.model_params["m"]
+        iz = self.model_params["Iz"]
+        xu = self.model_params["Xu"]
+        xuu = self.model_params["Xuu"]
+        yv = self.model_params["Yv"]
+        yr = self.model_params["Yr"]
+        nv = self.model_params["Nv"]
+        nr = self.model_params["Nr"]
+        rotor_arm = self.model_params["l"]
+
+        force_x = thrust * math.cos(delta)
+        force_y = thrust * math.sin(delta)
+        moment_n = -rotor_arm * force_y
+
+        dx = surge * math.cos(psi) - sway * math.sin(psi)
+        dy = surge * math.sin(psi) + sway * math.cos(psi)
+        dpsi = yaw_rate
+        coupling_du = m * sway * yaw_rate if self.model_use_coupling else 0.0
+        coupling_dv = -m * surge * yaw_rate if self.model_use_coupling else 0.0
+        du = (force_x - xu * surge - xuu * abs(surge) * surge + coupling_du) / m
+        dv = (force_y - yv * sway - yr * yaw_rate + coupling_dv) / m
+        dr = (moment_n - nv * sway - nr * yaw_rate) / iz
+
+        state[0] += dt_use * dx
+        state[1] += dt_use * dy
+        state[2] += dt_use * dpsi
+        state[3] += dt_use * du
+        state[4] += dt_use * dv
+        state[5] += dt_use * dr
+        return state
 
     def solve(
         self, x0: np.ndarray, ref_traj: List[MpcReference]

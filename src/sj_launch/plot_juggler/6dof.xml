@@ -116,6 +116,13 @@
        <curve name="/controller_ns/controller_state/solve_time_ms" color="#1f77b4"/>
        <curve name="/controller_ns/controller_state/cost" color="#d62728"/>
        <curve name="/controller_ns/controller_state/status" color="#ff7f0e"/>
+       <curve name="/controller_ns/controller_state/iter" color="#9467bd"/>
+       <curve name="/controller_ns/controller_state/cmd_thrust" color="#17becf"/>
+       <curve name="/controller_ns/controller_state/cmd_delta" color="#8c564b"/>
+       <curve name="/controller_ns/controller_state/ref_u" color="#bcbd22"/>
+       <curve name="/controller_ns/controller_state/ref_r" color="#7f7f7f"/>
+       <curve name="/boat_state/u" color="#2ca02c"/>
+       <curve name="/boat_state/r" color="#e377c2"/>
       </plot>
      </DockArea>
     </DockSplitter>

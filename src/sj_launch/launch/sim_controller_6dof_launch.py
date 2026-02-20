@@ -1,6 +1,7 @@
 import os
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, TimerAction
+from launch.conditions import IfCondition
 from launch_ros.actions import Node
 from launch.substitutions import LaunchConfiguration
 from ament_index_python.packages import get_package_share_directory
@@ -36,22 +37,24 @@ def generate_launch_description():
         parameters=[config_path],
     )
 
-    urdf_path = os.path.join(pkg_path, "urdf", "boat.urdf")
-    with open(urdf_path, "r", encoding="utf-8") as urdf_file:
-        robot_description = urdf_file.read()
-
-    robot_state_publisher = Node(
-        package="robot_state_publisher",
-        executable="robot_state_publisher",
-        name="robot_state_publisher",
-        parameters=[{"robot_description": robot_description}],
-    )
-
     return LaunchDescription([
         DeclareLaunchArgument(
             "path_type",
             default_value="CHALLENGE",
-            description="Planner path type (CHALLENGE, CIRCLE, SQUARE_SINUS, STRAIGHT, SQUIRCLE, COMPLEX).",
+            description=(
+                "Planner path type "
+                "(CHALLENGE, CIRCLE, SQUARE_SINUS, STRAIGHT, SQUIRCLE, COMPLEX)."
+            ),
+        ),
+        DeclareLaunchArgument(
+            "rviz",
+            default_value="false",
+            description="Launch RViz visualization node.",
+        ),
+        DeclareLaunchArgument(
+            "plotjuggler",
+            default_value="false",
+            description="Launch PlotJuggler visualization node.",
         ),
         Node(
             package="sj_controller",
@@ -85,13 +88,13 @@ def generate_launch_description():
             name="tf_node",
             parameters=[config_path],
         ),
-        robot_state_publisher,
         Node(
             package="rviz2",
             executable="rviz2",
             name="rviz2",
             output="screen",
             arguments=["-d", os.path.join(pkg_path, "rviz", "6dof.rviz")],
+            condition=IfCondition(LaunchConfiguration("rviz")),
         ),
         Node(
             package="plotjuggler",
@@ -100,5 +103,6 @@ def generate_launch_description():
             output="screen",
             arguments=["-l", plotjuggler_layout],
             additional_env=plotjuggler_env,
+            condition=IfCondition(LaunchConfiguration("plotjuggler")),
         ),
     ])

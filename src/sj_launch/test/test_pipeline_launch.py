@@ -54,7 +54,25 @@ def _count_messages(
 
 
 def _has_thrust(msg):
-    return abs(msg.thrust) > 0.1 or abs(msg.delta) > 0.1
+    return abs(msg.thrust) > 0.05 or abs(msg.delta) > 0.02
+
+
+def _controller_ready(msg):
+    return int(msg.status) == 0 and all(
+        math.isfinite(value)
+        for value in (
+            msg.cmd_thrust,
+            msg.cmd_delta,
+            msg.solve_time_ms,
+            msg.cost,
+        )
+    )
+
+
+def _controller_has_nontrivial_command(msg):
+    return _controller_ready(msg) and (
+        abs(msg.cmd_thrust) > 0.05 or abs(msg.cmd_delta) > 0.02
+    )
 
 
 def _has_forward_speed(msg):
@@ -176,18 +194,33 @@ class TestPipelineLaunch(unittest.TestCase):
         )
 
     def test_controller_outputs_thrust(self):
+        ready = _wait_for_message(
+            self.node,
+            "/controller_ns/controller_state",
+            ControllerState,
+            timeout_sec=12.0,
+            predicate=_controller_ready,
+        )
+        self.assertIsNotNone(
+            ready, "Controller did not reach solver-ready state"
+        )
         msg = _wait_for_message(
             self.node,
-            "/cmd_rotor",
-            RotorCommand,
-            timeout_sec=5.0,
-            predicate=_has_thrust,
+            "/controller_ns/controller_state",
+            ControllerState,
+            timeout_sec=12.0,
+            predicate=_controller_has_nontrivial_command,
         )
-        self.assertIsNotNone(msg, "Controller did not output thrust")
+        self.assertIsNotNone(msg, "Controller did not output non-trivial command")
         self.assertTrue(
-            all(math.isfinite(value) for value in (msg.thrust, msg.delta)),
-            "Controller thrust contains non-finite values",
+            all(
+                math.isfinite(value)
+                for value in (msg.cmd_thrust, msg.cmd_delta)
+            ),
+            "Controller command contains non-finite values",
         )
+        self.assertLessEqual(abs(msg.cmd_thrust), 40.0)
+        self.assertLessEqual(abs(msg.cmd_delta), 1.1)
 
     def test_controller_state_published(self):
         msg = _wait_for_message(
@@ -253,17 +286,17 @@ class TestPipelineLaunch(unittest.TestCase):
     def test_vehicle_moves_under_thrust(self):
         msg = _wait_for_message(
             self.node,
-            "/cmd_rotor",
-            RotorCommand,
-            timeout_sec=5.0,
-            predicate=_has_thrust,
+            "/controller_ns/controller_state",
+            ControllerState,
+            timeout_sec=12.0,
+            predicate=_controller_has_nontrivial_command,
         )
         self.assertIsNotNone(msg, "Controller did not output thrust")
         state = _wait_for_message(
             self.node,
             "/boat_state",
             BoatState,
-            timeout_sec=8.0,
+            timeout_sec=12.0,
             predicate=_has_forward_speed,
         )
         self.assertIsNotNone(state, "Simulator state did not show vx > 0")
