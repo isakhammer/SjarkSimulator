@@ -56,7 +56,7 @@ Deliver a reproducible 6DOF + MPC stack where model realism is identified from d
 ### 4.2 Parallelization strategy
 - Parallel lane 1: `Agent A` builds ID-backed plant updates while `Agent B` builds MPC alignment branch against frozen baseline params.
 - Parallel lane 2: `Agent C` improves projection/path robustness while `Agent D` hardens launch observability and startup sequencing.
-- Integration cadence: merge lanes into an integration branch only at phase boundaries (Phase 2, 3, 4, 5 gates below).
+- Integration cadence: merge lanes into an integration branch only at phase boundaries (Physics Phase + MPC + Launch + Stress gates below).
 
 ### 4.3 Merge/review protocol
 - Branching:
@@ -120,7 +120,106 @@ Gate:
 Gate:
 - `sj_sim` suite green, no stability regression in integrator benchmark.
 
-## Phase 3 - MPC Alignment and Robustification
+## Phase 3 - Dedicated Physics Realism Validation Workstream
+Owner lane:
+- `Agent A` (primary) + `Agent E` (statistical verification), with `Agent D` for launch-level disturbance plumbing.
+
+### 3.1 Physics test matrix (execution-ready)
+Test families and sweep grid:
+
+1. Buoyancy/restoring free-oscillation tests (all translational/rotational axes):
+- axes: `x`, `y`, `z`, `roll(phi)`, `pitch(theta)`, and coupled `z+roll`, `z+pitch`.
+- initial displacement amplitudes:
+  - `z`: `0.05`, `0.15`, `0.30` m
+  - `roll/pitch`: `5`, `15`, `30`, `45` deg
+- initial rate amplitudes:
+  - `w`: `0.0`, `0.1`, `0.3` m/s
+  - `p/q`: `0.0`, `5`, `15` deg/s
+- forcing frequencies for sinusoidal buoyancy perturbation tests: `0.05`, `0.1`, `0.2`, `0.5` Hz
+- note: `x/y` are expected to be non-restoring in nominal waterplane model; validate non-divergent drift and absence of artificial oscillation growth.
+
+2. Drag/coast-down tests:
+- initial surge speeds `u0`: `0.5`, `1.0`, `2.0`, `3.0` m/s
+- optional sway/yaw initial conditions: `v0 in {0.0, 0.2}`, `r0 in {0.0, 0.1}`
+- thrust fixed at `0` after initialization
+- evaluate linear/quadratic drag realism and energy decay
+
+3. Wind disturbance tests:
+- wind direction cases (ENU): headwind `(180 deg)`, tailwind `(0 deg)`, crosswind-left `(90 deg)`, crosswind-right `(-90 deg)`.
+- wind speed amplitudes: `2`, `5`, `10`, `15` m/s
+- wind profiles: step, ramp (10 s), sinusoidal gust (`0.1` and `0.3` Hz)
+- coupled case: wind + circular path tracking from `test_path_following_6dof_launch.py`
+
+4. Extreme roll-forcing/righting tests:
+- external roll moment steps `tau_k`: sized to target peak roll at `30`, `45`, `60` deg
+- pulse durations: `0.2`, `0.5`, `1.0` s
+- evaluate:
+  - whether roll stays bounded
+  - whether restoring moment `restoring_k` opposes roll sign
+  - whether righting behavior remains realistic (no sign inversion)
+
+### 3.2 Metrics and thresholds
+Per run compute:
+- damping ratio (`zeta`) from log-decrement:
+  - target `0.02 <= zeta <= 1.2` for stable buoyancy/roll modes
+- natural frequency (`wn`) drift across amplitude sweep:
+  - `|wn(amplitude_i) - wn(small-signal)| / wn(small-signal) <= 0.20`
+- overshoot:
+  - free-decay buoyancy/roll overshoot `<= 60%`
+- settling time to 2% band:
+  - `z` and `roll` settle within `<= 30 s` for nominal parameter set
+- specific energy decay (`nu^T M nu / 2`) in zero-input damped tests:
+  - non-increasing running trend (allow <=2% numerical ripple window)
+- non-divergence criteria:
+  - no NaN/Inf, quaternion norm error `<= 1e-3`, `|roll| < 85 deg`
+- lateral realism check for `x/y` buoyancy tests:
+  - no self-excited oscillation growth (`RMS(x,y)` growth factor `<= 1.1` over equal windows with zero external forcing)
+- righting-moment realism:
+  - for `|roll| <= 60 deg`, `roll * restoring_k <= 0` for `>= 95%` of sampled points
+  - odd-symmetry check: `|K(+phi)+K(-phi)| / max(|K(+phi)|,1e-6) <= 0.25` at `phi={10,20,30} deg`
+
+### 3.3 Implementation in this codebase
+Update/add:
+- `src/sj_sim/sj_sim/fossen.py`:
+  - expose helper(s) for controlled external disturbance wrench injection (wind and roll forcing terms).
+- `src/sj_sim/sj_sim/sim_node.py`:
+  - add configurable disturbance parameters (wind enable/profile, external moment pulses) loaded via `sim_controller_params_6dof.yaml`.
+- `src/sj_launch/config/sim_controller_params_6dof.yaml`:
+  - add a `physics_test` parameter block (disabled by default in normal launch).
+- `src/sj_sim/tools/`:
+  - add `physics_regime_runner.py` to execute sweep matrix and output CSV/JSON summaries.
+- `src/sj_sim/test/`:
+  - add `test_buoyancy_regime.py`
+  - add `test_drag_regime.py`
+  - add `test_roll_righting_regime.py`
+  - add `test_wind_disturbance_model.py`
+- `src/sj_launch/test/`:
+  - add `test_wind_disturbance_6dof_launch.py` for end-to-end disturbance behavior with controller active.
+
+### 3.4 Acceptance gate for physics workstream
+Mandatory gate command set:
+```bash
+colcon test --packages-select sj_sim --pytest-args -k "buoyancy_regime or drag_regime or roll_righting_regime or wind_disturbance_model" --event-handlers console_direct+
+colcon test --packages-select sj_launch --pytest-args -k "wind_disturbance_6dof_launch or sim_6dof_launch" --event-handlers console_direct+
+python3 src/sj_sim/tools/physics_regime_runner.py --config src/sj_launch/config/sim_controller_params_6dof.yaml --output artifacts/physics_regime/latest
+```
+Gate:
+- all thresholds in Section 3.2 pass on baseline and candidate statistical comparison.
+
+### 3.5 Failure triage flow (physics)
+1. Divergence/NaN/quaternion failure:
+- immediate block on merge
+- owner: `Agent A`, reviewer: `Agent E`
+- reproduce with minimal scenario from `physics_regime_runner.py`
+2. Righting-moment sign failure (`roll * restoring_k > 0`):
+- block merge and inspect `r_g/r_b`, `weight/buoyancy`, and restoring-force implementation path.
+3. Wind-only failures with base sim stable:
+- owner handoff `Agent A -> Agent D` to inspect launch/plumbing and disturbance profile wiring.
+4. Statistical regression only (mean shift with CIs crossing threshold):
+- rerun full pre-registered matrix once
+- if persistent, treat as fail and require parameter/model revision.
+
+## Phase 4 - MPC Alignment and Robustification
 - Align reduced-order model with updated plant behavior.
 - Retain and verify zero-command fallback path.
 - Tune weights/bounds/lookahead against updated plant.
@@ -128,21 +227,21 @@ Gate:
 Gate:
 - controller suite green, launch control-path tests green, status OK ratio target met.
 
-## Phase 4 - Planner/Launch/Viz Robustness
+## Phase 5 - Planner/Launch/Viz Robustness
 - Validate all planner path types against projection and launch tests.
 - Reduce startup overhead and maintain topic/TF contracts.
 
 Gate:
 - launch suite green with existing and startup metrics.
 
-## Phase 5 - Stress and Fault Injection
+## Phase 6 - Stress and Fault Injection
 - Run `scripts/safety_protocol_analysis.py` for nominal + injected regressions.
 - Run repeated long-horizon scenarios to quantify flake rate.
 
 Gate:
 - regression detection criteria met; flake rate `< 5%`.
 
-## Phase 6 - Release Freeze
+## Phase 7 - Release Freeze
 - Freeze config + artifact set + strategy/guidelines.
 - Produce signed release summary with residual risk list.
 
@@ -210,11 +309,13 @@ Every benchmark report must include:
   - run mandatory gates and archive control distributions
 - Tuesday-Wednesday:
   - agent lanes run candidate experiments with pre-registered hypotheses
+  - physics lane executes buoyancy/drag/wind/roll matrix subset (`n>=10` pilot)
 - Thursday:
   - integration-branch repeated-run battery (`n>=20`) for key scenarios:
     - `path_following_6dof_launch`
     - `path_following_complex_launch`
     - `mpc_visualization_topics_6dof_launch`
+    - `wind_disturbance_6dof_launch` and physics regime summary comparison
 - Friday:
   - `Agent E` publishes weekly report under `artifacts/weekly_regression/<YYYY-WW>/`
   - go/no-go meeting based on CI + effect size + gate pass status
@@ -229,6 +330,7 @@ for i in $(seq 1 20); do
   colcon test --packages-select sj_launch --pytest-args -k "path_following_6dof_launch or path_following_complex_launch or mpc_visualization_topics_6dof_launch" --event-handlers console_direct+
 done
 colcon test-result --verbose
+python3 src/sj_sim/tools/physics_regime_runner.py --config src/sj_launch/config/sim_controller_params_6dof.yaml --output artifacts/weekly_regression/$(date +%G-%V)/physics
 ```
 
 ## 8. Validation Matrix (Minimum Required)
@@ -253,7 +355,8 @@ SJ_ENABLE_FULL_CIRCLE_TEST=1 colcon test --packages-select sj_launch --pytest-ar
 1. Create handoff folder structure and templates under `artifacts/handoffs/` and `artifacts/weekly_regression/`.
 2. Run Phase 0 baseline and publish first weekly control report.
 3. Start Phase 1 with `Agent A` and `Agent E` paired on ID data + statistical protocol.
-4. Allow `Agent B/C/D` parallel work only after Phase 0 contracts are in place.
+4. Stand up Phase 3 physics test files (`test_buoyancy_regime.py`, `test_drag_regime.py`, `test_roll_righting_regime.py`, `test_wind_disturbance_model.py`) before any major MPC retuning.
+5. Allow `Agent B/C/D` parallel work only after Phase 0 contracts are in place.
 
 ## 10. Key Risks and Mitigations
 - Risk: solver instability after realism upgrades.

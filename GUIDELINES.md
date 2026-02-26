@@ -71,6 +71,7 @@ colcon test --packages-select sj_launch sj_viz --event-handlers console_direct+
 ```
 - Agent E gate:
   - weekly report complete with CI/effect size/pre-registered threshold verdicts.
+  - physics-regime weekly summary included (buoyancy, drag, wind, roll-righting).
 
 ## 2. Scientific Testing Protocol
 
@@ -141,40 +142,128 @@ Each report must include:
 5. raw outputs and parsing script
 6. excluded run rationale (if any)
 
-## 3. Repo-Specific Test Execution Patterns
+## 3. Dedicated Physics-Testing Regime
 
-### 3.1 Fast safety/phase gate
+This section is mandatory for all physics/model changes and must run before controller retuning claims are accepted.
+
+### 3.1 Physics matrix (pre-register before running)
+Use the following baseline matrix unless a narrower matrix is explicitly justified in `hypothesis.md`.
+
+Buoyancy/restoring oscillation matrix:
+- axes: `x`, `y`, `z`, `roll`, `pitch`, coupled `z+roll`, coupled `z+pitch`
+- displacement amplitudes:
+  - `z`: `0.05`, `0.15`, `0.30` m
+  - `roll/pitch`: `5`, `15`, `30`, `45`, `60` deg
+- initial-rate amplitudes:
+  - `w`: `0.0`, `0.1`, `0.3` m/s
+  - `p/q`: `0`, `5`, `15` deg/s
+- forcing frequencies (sinusoidal buoyancy perturbation): `0.05`, `0.1`, `0.2`, `0.5` Hz
+- expectation for `x/y`: no artificial buoyancy-driven self-oscillation growth in zero-disturbance runs
+
+Wind disturbance matrix:
+- directions (ENU): headwind `180 deg`, tailwind `0 deg`, crosswind-left `90 deg`, crosswind-right `-90 deg`
+- speeds: `2`, `5`, `10`, `15` m/s
+- profiles: step, 10-second ramp, sinusoidal gust (`0.1`, `0.3` Hz)
+
+Drag/coast-down matrix:
+- initial surge speeds: `0.5`, `1.0`, `2.0`, `3.0` m/s
+- optional coupled starts: `v0 in {0.0, 0.2}` and `r0 in {0.0, 0.1}`
+- thrust set to `0` immediately after initialization
+
+Extreme roll-forcing matrix:
+- roll moment pulses targeting peaks at `30`, `45`, `60` deg roll
+- pulse durations: `0.2`, `0.5`, `1.0` s
+- evaluate boundedness, oscillation decay, and restoring sign realism
+
+### 3.2 Metrics and thresholds
+Compute and gate on:
+- damping ratio (`zeta`) from free-decay envelopes: `0.02 <= zeta <= 1.2`
+- natural frequency drift across amplitudes: `<= 20%` from small-signal reference
+- overshoot for buoyancy/roll decay: `<= 60%`
+- settling time to 2% band for `z` and `roll`: `<= 30 s`
+- specific-energy trend (`0.5 * nu^T M nu`) in zero-input damped tests: non-increasing trend (<=2% ripple tolerance)
+- non-divergence:
+  - no NaN/Inf
+  - quaternion norm error `<= 1e-3`
+  - `|roll| < 85 deg`
+- lateral realism in `x/y` buoyancy runs:
+  - RMS growth factor `<= 1.1` across equal-length windows with no external disturbance
+- righting-moment realism:
+  - for `|roll| <= 60 deg`, `roll * restoring_k <= 0` in `>=95%` samples
+  - symmetry realism: `|K(+phi)+K(-phi)| / max(|K(+phi)|, 1e-6) <= 0.25` for `phi in {10,20,30} deg`
+
+### 3.3 Repository implementation map
+Add or update:
+- `src/sj_sim/sj_sim/fossen.py`
+  - explicit hooks for disturbance wrench components (wind force/moment, external roll forcing).
+- `src/sj_sim/sj_sim/sim_node.py`
+  - disturbance profile parameters (enable flags, amplitudes, frequencies).
+- `src/sj_launch/config/sim_controller_params_6dof.yaml`
+  - `physics_test` block for disturbance scenarios (off by default in nominal runs).
+- `src/sj_sim/tools/physics_regime_runner.py`
+  - matrix runner and metric extraction to CSV/JSON.
+- `src/sj_sim/test/test_buoyancy_regime.py`
+- `src/sj_sim/test/test_drag_regime.py`
+- `src/sj_sim/test/test_roll_righting_regime.py`
+- `src/sj_sim/test/test_wind_disturbance_model.py`
+- `src/sj_launch/test/test_wind_disturbance_6dof_launch.py`
+
+### 3.4 Physics gate command set
+```bash
+colcon test --packages-select sj_sim --pytest-args -k "buoyancy_regime or drag_regime or roll_righting_regime or wind_disturbance_model" --event-handlers console_direct+
+colcon test --packages-select sj_launch --pytest-args -k "wind_disturbance_6dof_launch or sim_6dof_launch" --event-handlers console_direct+
+python3 src/sj_sim/tools/physics_regime_runner.py --config src/sj_launch/config/sim_controller_params_6dof.yaml --output artifacts/physics_regime/latest
+```
+
+### 3.5 Physics failure triage flow
+1. Divergence, NaN/Inf, quaternion blow-up:
+- immediate merge block
+- owner: Agent A
+- action: reproduce minimal failing scenario with `physics_regime_runner.py`
+2. Righting sign failure (`roll * restoring_k > 0`):
+- merge block
+- inspect restoring-force implementation and `r_g/r_b`, `weight/buoyancy` parameters
+3. Wind-only failure with stable no-wind behavior:
+- Agent A + Agent D joint triage on disturbance plumbing and launch parameters
+4. Statistical-only regression:
+- rerun full pre-registered matrix once
+- persistent regression is a fail; update model/params and repeat
+
+## 4. Repo-Specific Test Execution Patterns
+
+### 4.1 Fast safety/phase gate
 ```bash
 bash scripts/test_phased_fast.sh
 ```
 
-### 3.2 Core package tests
+### 4.2 Core package tests
 ```bash
 colcon test --packages-select sj_sim sj_controller --event-handlers console_direct+
 colcon test-result --verbose
 ```
 
-### 3.3 Integrated launch behavior tests
+### 4.3 Integrated launch behavior tests
 ```bash
 colcon test --packages-select sj_launch --pytest-args -k "pipeline_launch or sim_6dof_launch or path_following_6dof_launch or path_following_complex_launch or mpc_visualization_topics_6dof_launch" --event-handlers console_direct+
 colcon test-result --verbose
 ```
 
-### 3.4 Offline benchmark support
+### 4.4 Offline benchmark support
 - `scripts/mpc_fossen_benchmark.py` for deterministic offline controller-vs-plant loop logs.
 - `scripts/safety_protocol_analysis.py` for regression detection under injected failures.
 - `src/sj_sim/tools/benchmark_integrators.py` for integrator quality/perf checks.
 
-## 4. Weekly E2E Statistical Regression Cadence
+## 5. Weekly E2E Statistical Regression Cadence
 
-### 4.1 Monday (control refresh)
+### 5.1 Monday (control refresh)
 - Run baseline gates on mainline commit.
 - Publish control distribution report in `artifacts/weekly_regression/<YYYY-WW>/baseline/`.
 
-### 4.2 Tuesday-Wednesday (agent experiments)
+### 5.2 Tuesday-Wednesday (agent experiments)
 - Agents run pre-registered candidate tests and store artifacts under `artifacts/handoffs/`.
+- Physics lane executes the buoyancy/drag/wind/roll matrix pilot (`n>=10`).
 
-### 4.3 Thursday (integration repeated-run battery)
+### 5.3 Thursday (integration repeated-run battery)
 Run repeated launch tests (`n>=20`):
 ```bash
 for i in $(seq 1 20); do
@@ -185,19 +274,21 @@ for i in $(seq 1 20); do
   colcon test --packages-select sj_launch --pytest-args -k "path_following_6dof_launch or path_following_complex_launch or mpc_visualization_topics_6dof_launch" --event-handlers console_direct+
 done
 colcon test-result --verbose
+python3 src/sj_sim/tools/physics_regime_runner.py --config src/sj_launch/config/sim_controller_params_6dof.yaml --output artifacts/weekly_regression/$(date +%G-%V)/physics
 ```
 
-### 4.4 Friday (decision)
+### 5.4 Friday (decision)
 - Agent E publishes:
   - effect sizes
   - 95% CI vs baseline
   - threshold pass/fail
   - reproducibility checklist
+  - physics realism verdicts (`zeta`, `wn drift`, roll-righting sign metrics)
 - Team makes go/no-go decision for merge/release gate.
 
-## 5. Report Templates
+## 6. Report Templates
 
-### 5.1 Statistical report template (`report.md`)
+### 6.1 Statistical report template (`report.md`)
 Use this section structure:
 1. objective and hypothesis (H0/H1)
 2. baseline commit, candidate commit
@@ -208,17 +299,21 @@ Use this section structure:
 7. anti-p-hacking compliance statement
 8. residual risks and next actions
 
-### 5.2 Metrics table template
+### 6.2 Metrics table template
 | Metric | Baseline Mean | Candidate Mean | Delta | 95% CI | Effect Size | Threshold | Verdict |
 |---|---:|---:|---:|---|---:|---|---|
 | `cte_mean` | ... | ... | ... | [...] | ... | `<= 4.0` | PASS/FAIL |
 | `status_ok_ratio` | ... | ... | ... | [...] | ... | `>= 0.98` | PASS/FAIL |
 | `startup_ready_to_forward_s` | ... | ... | ... | [...] | ... | `<= 1.0` | PASS/FAIL |
+| `roll_righting_sign_ok_ratio` | ... | ... | ... | [...] | ... | `>= 0.95` | PASS/FAIL |
+| `roll_wn_drift` | ... | ... | ... | [...] | ... | `<= 0.20` | PASS/FAIL |
+| `drag_energy_non_decay_violations` | ... | ... | ... | [...] | ... | `= 0` | PASS/FAIL |
 
-## 6. Definition of Done for Roadmap Work
+## 7. Definition of Done for Roadmap Work
 A change is complete only if:
 1. ownership and handoff contract are valid
 2. required package/launch tests are green
 3. evidence includes reproducible statistical report where performance claims are made
 4. pre-registered thresholds are evaluated without post-hoc edits
 5. artifacts are stored under `artifacts/` with traceable commit linkage
+6. physics-testing regime gate passes for any model/parameter/disturbance change
