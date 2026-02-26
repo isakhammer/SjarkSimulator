@@ -2,6 +2,26 @@
 
 Priorities and work items for the simulation + control stack.
 
+## Agent TODO Board (Required)
+
+This section is the shared small-TODO board for all agents.
+
+Workflow:
+- Before work: set status to `IN_PROGRESS` and add your agent name/initials.
+- During work: keep notes short and current.
+- After work: set status to `DONE` and append commit SHA(s), or `BLOCKED` with reason.
+- Do not delete completed rows; keep history.
+
+| ID | Status | Owner | Small TODO | Notes / Commit |
+|---|---|---|---|---|
+| T-001 | DONE | Peach | Add long-horizon non-oscillation MPC launch test | `8d73827` |
+| T-002 | DONE | Daffodil | Remove 3DOF runtime and tests; keep 6DOF only | `d5becfb`, `b58750f` |
+| T-003 | DONE | Sandal | Rewrite strategy/guidelines for 6DOF+MPC roadmap | `d22ba91`, `9725626`, `ab7967a` |
+| T-004 | DONE | Azalea | Add physics-regime tests + reasonableness analysis | `6df07c8` |
+| T-005 | DONE | Sedum | Add runtime state-machine diagnostics + report tool | `42b134b` |
+| T-006 | TODO | Unassigned | Integrate runtime monitor into launch workflow docs and CI smoke step | pending |
+| T-007 | TODO | Unassigned | Add optional exaggerated-roll profile config and usage docs | pending |
+
 ## P0: Phased reliability test system (<= 1 minute fast gate)
 
 Goal: establish a deterministic, phase-based quality gate that runs in under

@@ -50,6 +50,10 @@ This repository is a ROS 2 workspace containing message definitions, simulation,
 
 - Use `.agent_md/Plans.md` to track multi-step work, goals, and decisions.
 - Start a new plan when a task spans packages or requires coordination.
+- `.codex/BACKLOG.md` is the required shared TODO board for all agents.
+- Before starting work: read `.codex/BACKLOG.md` and mark the owned TODO as `IN_PROGRESS`.
+- During work: update the TODO with brief progress notes when scope changes.
+- At handoff/finish: mark TODO as `DONE` (or `BLOCKED` with reason) and reference commit SHA.
 
 ## Environment Notes
 
