@@ -4,242 +4,261 @@
 
 ### 1.1 Stack map (as implemented now)
 - `src/sj_sim/sj_sim/fossen.py`: 6DOF rigid-body + added-mass + damping + restoring model with quaternion kinematics and selectable integrators (`euler`, `rk4`, `expmap`).
-- `src/sj_sim/sj_sim/sim_node.py`: runtime plant node. Subscribes `/cmd_rotor`, applies thrust/delta saturation and steering-rate limits, publishes:
-  - `/boat_state` (`sj_msg/BoatState`) with full force/moment decomposition.
-  - `/boat_state_full` (`Float32MultiArray`) with `[x,y,z,qw,qx,qy,qz,u,v,w,p,q,r]`.
-  - `/odom` (`nav_msgs/Odometry`).
-- `src/sj_controller/sj_controller/simple_mpc.py`: acados MPC on a 6-state planar model (`[x,y,psi,u,v,r]`) with SQP-RTI, input constraints, optional tube tightening.
-- `src/sj_controller/sj_controller/controller_node.py`: consumes `/boat_state` and path (`BsplinePath`), tracks spline projection with lookahead, publishes:
-  - `/cmd_rotor` (`RotorCommand`)
-  - `/controller_ns/controller_state` (`ControllerState`)
-  - `/controller_ns/mpc_pred_path`, `/controller_ns/mpc_pred_markers`
-  - Safety fallback is active: solver failure or non-finite command => zero command.
-- `src/sj_planner/sj_planner/planner_node.py`: publishes closed/open B-spline tracks (`CHALLENGE`, `CIRCLE`, `STRAIGHT`, `SQUIRCLE`, `COMPLEX`, `SQUARE_SINUS`).
-- `src/sj_viz/sj_viz/viz_node.py`, `tf_node.py`: visualization-only consumers; publish trace, planner path marker, MPC ref marker, debug force/moment markers, and map->base TF.
-- `src/sj_launch/launch/sim_controller_6dof_launch.py`: integrated stack launch (planner + controller + sim + viz + optional RViz/PlotJuggler); sim delayed by 3 seconds.
+- `src/sj_sim/sj_sim/sim_node.py`: runtime plant node. Subscribes `/cmd_rotor`, applies thrust/delta saturation and steering-rate limits, publishes `/boat_state`, `/boat_state_full`, `/odom`.
+- `src/sj_controller/sj_controller/simple_mpc.py`: acados MPC on 6-state planar model (`[x,y,psi,u,v,r]`) with SQP-RTI, constraints, optional tube tightening.
+- `src/sj_controller/sj_controller/controller_node.py`: consumes `/boat_state` and `BsplinePath`, publishes `/cmd_rotor`, `/controller_ns/controller_state`, `/controller_ns/mpc_pred_path`, `/controller_ns/mpc_pred_markers`. Safety fallback is zero command on solve failure/non-finite output.
+- `src/sj_planner/sj_planner/planner_node.py`: deterministic path generation (`CHALLENGE`, `CIRCLE`, `STRAIGHT`, `SQUIRCLE`, `COMPLEX`, `SQUARE_SINUS`).
+- `src/sj_viz/sj_viz/viz_node.py`, `tf_node.py`: listener-only visualization and TF bridge.
+- `src/sj_launch/launch/sim_controller_6dof_launch.py`: integrated stack launch with optional RViz/PlotJuggler.
 
-### 1.2 Testing signal currently available
-- Fast phased gate: `scripts/test_phased_fast.sh`
-  - `src/sj_controller/test/test_controller_command_safety.py`
-  - `src/sj_controller/test/test_mpc_phases.py`
-  - `src/sj_sim/test/test_fossen_phases.py`
-- Controller unit/phase coverage:
-  - `src/sj_controller/test/test_mpc_controller.py`
-  - `src/sj_controller/test/test_acados_smoke_node_launch.py`
-- Simulation physics coverage:
-  - `src/sj_sim/test/test_fossen_math.py`, `test_fossen_model.py`, `test_fossen_integrators.py`, `test_rotor_model.py`, `test_enu_conventions.py`
-- Launch/integration coverage:
-  - `src/sj_launch/test/test_pipeline_launch.py`
-  - `src/sj_launch/test/test_sim_6dof_launch.py`
-  - `src/sj_launch/test/test_path_following_6dof_launch.py`
-  - `src/sj_launch/test/test_path_following_complex_launch.py`
-  - `src/sj_launch/test/test_mpc_visualization_topics_6dof_launch.py`
-- Bench/analysis scripts:
-  - `scripts/mpc_fossen_benchmark.py`
-  - `scripts/safety_protocol_analysis.py`
-  - `src/sj_sim/tools/benchmark_integrators.py`
+### 1.2 Existing validation signal
+- Fast gate: `scripts/test_phased_fast.sh`.
+- Sim tests: `src/sj_sim/test/test_fossen_*.py`, `test_rotor_model.py`, `test_enu_conventions.py`.
+- Controller tests: `src/sj_controller/test/test_mpc_controller.py`, `test_mpc_phases.py`, `test_controller_command_safety.py`, `test_acados_smoke_node_launch.py`.
+- Launch tests: `src/sj_launch/test/test_pipeline_launch.py`, `test_sim_6dof_launch.py`, `test_path_following_6dof_launch.py`, `test_path_following_complex_launch.py`, `test_mpc_visualization_topics_6dof_launch.py`.
+- Analysis scripts: `scripts/mpc_fossen_benchmark.py`, `scripts/safety_protocol_analysis.py`, `src/sj_sim/tools/benchmark_integrators.py`.
 
-### 1.3 Strong signals and clear gaps
-Strong signals:
-- Core 6DOF math invariants are tested (skew symmetry, power-preserving Coriolis, quaternion and integrator behavior).
-- End-to-end launch tests already enforce motion, path-following quality, solver status, and non-oscillation metrics.
-- Safety fallback path is tested and active.
-
-Gaps blocking realism/robustness:
-- MPC prediction model is still simplified relative to runtime 6DOF physics; model mismatch is structural, not only parametric.
-- Physical parameters in `src/sj_launch/config/sim_controller_params_6dof.yaml` are mostly nominal defaults (added mass/restoring offsets near zero).
-- Planner and viz mostly have lint checks; minimal behavior/performance gates.
-- Startup artifact (`artifacts/startup_benchmark_6dof.json`) shows controller-ready to motion is good, but end-to-end startup remains high due to solver init/launch sequencing.
-- No standardized identification dataset and no formal parameter provenance record.
+### 1.3 Gaps blocking best-possible realism and robustness
+- MPC prediction model is still structurally simpler than runtime 6DOF plant.
+- 6DOF parameters in `src/sj_launch/config/sim_controller_params_6dof.yaml` remain mostly nominal/default.
+- No mandatory statistical regression cadence over repeated E2E runs.
+- No formal multi-agent handoff contract for parallel roadmap execution.
 
 ## 2. Program Objective
-Deliver a robust 6DOF simulator + MPC stack where:
-- Model realism is supported by identifiable parameters and repeatable evidence.
-- MPC remains stable under path complexity and injected perturbations.
-- Safety behavior is deterministic under solver failures and degraded conditions.
-- Validation is executable from repo scripts/tests with explicit pass thresholds.
+Deliver a reproducible 6DOF + MPC stack where model realism is identified from data, control is robust under perturbation, and acceptance is based on deterministic and statistical evidence from this repository's test/benchmark tooling.
 
-## 3. Measurable Targets (Program-Level)
+## 3. Program Targets
+- Quaternion norm error from unity in long runs: `<= 1e-3`.
+- Held-out ID fit error for targeted channels (surge/yaw/heave where modeled): normalized RMSE `<= 15%`.
+- Solver status OK ratio on integrated path tests: `>= 0.98`.
+- Command bound violations: `0`.
+- Post-ready startup budget (existing gate): `<= 1.0 s` from ready->first nontrivial command and ready->forward motion.
+- End-to-end startup target (new): launch start->forward motion `<= 5.0 s` on warmed image.
+- Complex path targets remain bounded by existing defaults in `test_path_following_complex_launch.py`.
 
-### 3.1 Plant realism targets
-- Quaternion norm error from unity: `<= 1e-3` during long runs.
-- No unbounded energy growth in damped zero-input tests.
-- Fitted hydrodynamic/damping/restoring parameters produce:
-  - surge/yaw maneuver fit error (normalized RMSE) `<= 15%` on held-out scenarios.
-  - correct yaw sign and symmetry under `delta` sign swap.
+## 4. Multi-Agent Execution Model
 
-### 3.2 Control robustness targets
-- Controller status OK ratio on integrated path tests: `>= 0.98`.
-- `/cmd_rotor` always finite and within configured bounds.
-- Long-horizon oscillation metrics meet or beat current `test_path_following_6dof_launch.py` limits.
+### 4.1 Roles and ownership boundaries
+- `Agent A - Plant Realism`.
+  - Owns: `src/sj_sim/**`, sim params in `src/sj_launch/config/sim_controller_params_6dof.yaml`.
+  - Must not edit: controller decision logic in `src/sj_controller/**` except interface compatibility.
+- `Agent B - MPC/Control`.
+  - Owns: `src/sj_controller/**`.
+  - Must not change plant physics equations in `src/sj_sim/sj_sim/fossen.py`.
+- `Agent C - Planner/Projection`.
+  - Owns: `src/sj_planner/**`, projection logic in `src/sj_utils/sj_utils/bspline.py` and corresponding tests.
+- `Agent D - Launch/Viz/Runtime Integration`.
+  - Owns: `src/sj_launch/**`, `src/sj_viz/**`.
+  - Keeps viz listener-only.
+- `Agent E - Verification/Statistics`.
+  - Owns: statistical baselines, `artifacts/weekly_regression/**`, benchmark/report templates, repeat-run automation scripts.
 
-### 3.3 System targets
-- Post-ready startup gate (already enforced): command + forward motion `<= 1.0 s`.
-- End-to-end startup target (new): launch start to first forward motion `<= 5.0 s` on warmed image.
-- Integrated path metrics:
-  - COMPLEX path mean CTE `<= 4.0 m`, max CTE `<= 10.0 m`.
-  - Mean heading error `<= 1.6 rad`, max heading error `<= 3.2 rad`.
+### 4.2 Parallelization strategy
+- Parallel lane 1: `Agent A` builds ID-backed plant updates while `Agent B` builds MPC alignment branch against frozen baseline params.
+- Parallel lane 2: `Agent C` improves projection/path robustness while `Agent D` hardens launch observability and startup sequencing.
+- Integration cadence: merge lanes into an integration branch only at phase boundaries (Phase 2, 3, 4, 5 gates below).
 
-## 4. Execution Plan (Do This In Order)
+### 4.3 Merge/review protocol
+- Branching:
+  - `agent-a/sim-*`, `agent-b/mpc-*`, `agent-c/planner-*`, `agent-d/launch-*`, `agent-e/stats-*`.
+- Every merge request must include:
+  - changed-file list and ownership check
+  - exact commands run
+  - raw outputs path in `artifacts/`
+  - pass/fail against pre-registered thresholds
+- Review sequence:
+  1. owner-agent self-check
+  2. cross-agent reviewer for interface impact
+  3. `Agent E` statistical check for claims involving performance/robustness
 
-## Phase 0 - Baseline Freeze and Instrumentation (first)
-Goal: establish an immutable baseline before model/control changes.
+### 4.4 Artifact handoff contract (required)
+Every agent handoff must include a folder:
+- `artifacts/handoffs/<YYYYMMDD>/<agent>/<topic>/`
 
-Actions:
-1. Run and store baseline outputs:
+Required files:
+- `manifest.json`: commit SHA, owner, touched paths, dependency agent, command list.
+- `hypothesis.md`: pre-registered hypothesis and thresholds.
+- `results/`: raw logs (`csv/json`) and `colcon test-result --verbose` output.
+- `summary.md`: key metrics, regressions, unresolved risks.
+
+### 4.5 Quality gates per agent
+- `Agent A`: all `sj_sim` tests green, no ENU/sign regression, integrator benchmark unchanged or improved.
+- `Agent B`: all `sj_controller` tests green, safety fallback tests pass, no bound violations.
+- `Agent C`: all `sj_utils` projection tests pass, no degradation in launch path-following tests.
+- `Agent D`: launch tests green; topic publication and TF behavior unchanged except intended updates.
+- `Agent E`: weekly statistical report generated with CIs/effect sizes and anti-p-hacking checklist complete.
+
+## 5. Execution Plan (Phase Gates)
+
+## Phase 0 - Baseline Freeze
+- Run and archive:
 ```bash
 bash scripts/test_phased_fast.sh
 colcon test --packages-select sj_sim sj_controller sj_launch --event-handlers console_direct+
 colcon test-result --verbose
-```
-2. Re-run startup benchmark test and archive:
-```bash
 colcon test --packages-select sj_launch --pytest-args -k mpc_visualization_topics_6dof_launch --event-handlers console_direct+
 ```
-3. Snapshot current metrics and config:
-- `artifacts/startup_benchmark_6dof.json`
-- `src/sj_launch/config/sim_controller_params_6dof.yaml`
+- Archive:
+  - `artifacts/startup_benchmark_6dof.json`
+  - full test logs under `artifacts/baseline_<YYYYMMDD>/`
 
 Gate:
-- All currently non-optional tests pass.
-- Baseline artifacts archived in `artifacts/baseline_<date>/`.
+- all mandatory tests pass.
 
-## Phase 1 - Data and Parameter Identification
-Goal: replace guessed plant parameters with traceable estimates.
-
-Actions:
-1. Define maneuver set (sim-only and integrated):
-- straight thrust ramps
-- left/right constant-delta turns
-- coast-down (zero thrust)
-- zig-zag steering reversals
-2. Log required signals from `/boat_state` and `/controller_state`:
-- state: `x,y,z,q*,u,v,w,p,q,r`
-- derivatives: `u_dot..r_dot`
-- force decomposition: `tau_*`, `damping_*`, `coriolis_*`, `restoring_*`
-- controller: `status, solve_time_ms, cmd_*`
-3. Use `scripts/mpc_fossen_benchmark.py` for repeatable offline loops and write CSV per run.
-4. Record identified parameters and confidence bounds into a versioned report under `artifacts/id/<date>/`.
+## Phase 1 - Data and Identification
+- Execute maneuver suite and log `/boat_state`, `/controller_state`, `/cmd_rotor` fields.
+- Use `scripts/mpc_fossen_benchmark.py` and launch tests for repeatable dataset generation.
+- Produce ID report with confidence bounds at `artifacts/id/<YYYYMMDD>/report.md`.
 
 Gate:
-- Parameter report exists with maneuver coverage and fit metrics.
-- `sim_controller_params_6dof.yaml` updates include provenance comments or linked report.
+- parameter update proposal includes evidence, confidence intervals, and hold-out error.
 
-## Phase 2 - 6DOF Model Realism Hardening
-Goal: upgrade plant fidelity without losing numerical robustness.
-
-Actions:
-1. Update `Fossen6DOF` terms using identified params:
-- added mass (`added_mass_*`)
-- linear/quadratic damping (`Xu...Nrr`)
-- restoring offsets (`r_g_*`, `r_b_*`, `weight`, `buoyancy`)
-2. Add missing physics only with tests first (current/wind/wave terms should be feature-flagged).
-3. Keep `expmap` as default integrator unless benchmark proves an alternative.
-4. Extend test coverage in `src/sj_sim/test/` for new force terms and failure modes.
+## Phase 2 - 6DOF Realism Hardening
+- Apply identified damping/added-mass/restoring terms.
+- Add/adjust sim tests before enabling new dynamics terms.
 
 Gate:
-- Existing sim tests pass + new physics tests pass.
-- `src/sj_sim/tools/benchmark_integrators.py` shows no regression in orthonormality/stability for chosen default.
+- `sj_sim` suite green, no stability regression in integrator benchmark.
 
-## Phase 3 - MPC Model Alignment and Robustification
-Goal: reduce model mismatch and raise closed-loop robustness.
-
-Actions:
-1. Align prediction model in `simple_mpc.py` with 6DOF-derived reduced-order dynamics (not just decoupled planar surrogate).
-2. Make coupling usage explicit and tested (parameter currently present in config but not a strong runtime discriminator).
-3. Tune weights/bounds/lookahead jointly with updated plant; keep safety fallback unchanged.
-4. Enforce runtime budgets via existing warning knobs:
-- `runtime_warn_solve_time_ms`
-- `runtime_warn_loop_time_ms`
-5. Add/extend tests in `src/sj_controller/test/` for:
-- bounded behavior under mismatch
-- recovery after transient solver failure
+## Phase 3 - MPC Alignment and Robustification
+- Align reduced-order model with updated plant behavior.
+- Retain and verify zero-command fallback path.
+- Tune weights/bounds/lookahead against updated plant.
 
 Gate:
-- `test_mpc_controller.py`, `test_mpc_phases.py`, `test_controller_command_safety.py` pass.
-- Solver success ratio >= 98% in integrated runs.
-- No command bound violations.
+- controller suite green, launch control-path tests green, status OK ratio target met.
 
-## Phase 4 - Planner/Launch/Viz Integration Robustness
-Goal: make whole-stack behavior predictable across scenarios.
-
-Actions:
-1. Keep planner path generation deterministic and projection-friendly; validate all path types from `planner_node.py`.
-2. Validate launch sequencing in `sim_controller_6dof_launch.py` for startup latency and dependency readiness.
-3. Keep viz/tf strictly listener-only; ensure no control coupling.
-4. Preserve and tighten launch tests:
-- `test_pipeline_launch.py`
-- `test_sim_6dof_launch.py`
-- `test_path_following_6dof_launch.py`
-- `test_path_following_complex_launch.py`
-- `test_mpc_visualization_topics_6dof_launch.py`
+## Phase 4 - Planner/Launch/Viz Robustness
+- Validate all planner path types against projection and launch tests.
+- Reduce startup overhead and maintain topic/TF contracts.
 
 Gate:
-- All launch tests pass in default mode.
-- Optional full-lap gate (`SJ_ENABLE_FULL_CIRCLE_TEST=1`) passes before release freeze.
+- launch suite green with existing and startup metrics.
 
-## Phase 5 - Stress, Fault Injection, and Protocol Validation
-Goal: prove robustness under expected failures.
-
-Actions:
-1. Run `scripts/safety_protocol_analysis.py` with nominal and injected regressions.
-2. Execute parameter perturbation sweeps (+/- variation on damping/mass/latency).
-3. Include injected solver nonzero-status periods and verify safe-zero command fallback behavior.
-4. Track flaky rate over repeated runs (minimum 20 repeats for critical scenarios).
+## Phase 5 - Stress and Fault Injection
+- Run `scripts/safety_protocol_analysis.py` for nominal + injected regressions.
+- Run repeated long-horizon scenarios to quantify flake rate.
 
 Gate:
-- Candidate protocol detects all injected regressions with acceptable false-positive rate.
-- Flaky failure rate < 5% over repeated launch tests.
+- regression detection criteria met; flake rate `< 5%`.
 
-## Phase 6 - Release Gate and Freeze
-Goal: freeze a reproducible, high-confidence stack.
+## Phase 6 - Release Freeze
+- Freeze config + artifact set + strategy/guidelines.
+- Produce signed release summary with residual risk list.
 
-Actions:
-1. Run full gate matrix (fast + unit + integration + stress).
-2. Freeze:
-- `src/sj_launch/config/sim_controller_params_6dof.yaml`
-- benchmark artifacts in `artifacts/`
-- strategy/guidelines updates
-3. Record known limits and deferred items.
+## 6. Scientific Test System (Mandatory)
 
-Gate:
-- All mandatory gates pass.
-- Signed summary with metrics, artifacts, and residual risks.
+### 6.1 Hypothesis-driven test design
+Each substantial change must state:
+- `H0` and `H1` before execution.
+- primary metric, acceptance threshold, and stopping rule.
 
-## 5. Validation Matrix (Minimum Required)
+Concrete repo example:
+- Hypothesis: increasing yaw/cte weights in `sim_controller_params_6dof.yaml` reduces COMPLEX path mean CTE by `>= 0.4 m` without reducing status OK ratio below `0.98`.
+- Metric source: `src/sj_launch/test/test_path_following_complex_launch.py` (cte/heading/status metrics).
 
-Fast gate (every change):
+### 6.2 Determinism and seed control
+- Always set deterministic process seeds for repeated experiments:
+```bash
+export PYTHONHASHSEED=0
+export SJ_TEST_SEED=20260226
+```
+- When a script supports seeds, pin them and store seed lists in artifact manifests.
+- If a test has built-in seed (example: `src/sj_utils/tests/test_projection_robustness.py` uses `random.Random(0)`), treat it as deterministic control.
+
+### 6.3 Baseline/control handling
+- Control = last green baseline commit and unchanged `sim_controller_params_6dof.yaml`.
+- Candidate = one isolated change set.
+- No mixed change bundles when reporting performance claims.
+
+### 6.4 Power/sample-size guidance
+- For paired repeated-run metrics, start with pilot `n=10` to estimate sigma.
+- Minimum production weekly comparison: `n=20` repeated runs per scenario.
+- Planning approximation for 80% power, alpha 0.05:
+  - `n ~= 16 * (sigma / delta)^2` for target detectable mean shift `delta`.
+
+### 6.5 Confidence intervals and effect sizes
+- Report 95% CI for mean deltas (bootstrap with >=1000 resamples).
+- Report at least one effect size:
+  - paired Cohen's `d`
+  - or Cliff's delta for non-Gaussian metrics.
+
+### 6.6 Pre-registered thresholds
+Use fixed thresholds before running:
+- startup: `STARTUP_BUDGET_SEC` (default 1.0).
+- complex tracking limits from `test_path_following_complex_launch.py` (`COMPLEX_MAX_MEAN_CTE`, etc.).
+- long-horizon oscillation limits from `test_path_following_6dof_launch.py` (`LONG_HORIZON_*`).
+
+### 6.7 Anti-p-hacking rules
+- Do not drop failed runs unless a hard infrastructure failure is documented.
+- No threshold edits after seeing candidate results.
+- No selective cherry-picking of seeds/runs.
+- If rerun is required, rerun full registered run-set.
+
+### 6.8 Reproducibility checklist
+Every benchmark report must include:
+- commit SHA and dirty/clean state
+- Docker image/tag or host environment
+- full command lines
+- env vars and seed list
+- raw logs and parsed summary
+- exclusion rationale for any dropped run
+
+## 7. E2E Weekly Statistical Regression Cadence
+- Monday:
+  - refresh baseline on mainline SHA
+  - run mandatory gates and archive control distributions
+- Tuesday-Wednesday:
+  - agent lanes run candidate experiments with pre-registered hypotheses
+- Thursday:
+  - integration-branch repeated-run battery (`n>=20`) for key scenarios:
+    - `path_following_6dof_launch`
+    - `path_following_complex_launch`
+    - `mpc_visualization_topics_6dof_launch`
+- Friday:
+  - `Agent E` publishes weekly report under `artifacts/weekly_regression/<YYYY-WW>/`
+  - go/no-go meeting based on CI + effect size + gate pass status
+
+Example repeat-run command block:
+```bash
+for i in $(seq 1 20); do
+  export PYTHONHASHSEED=0
+  export SJ_TEST_SEED=$i
+  export SJ_TEST_LOG=1
+  export SJ_TEST_LOG_DIR=$(pwd)/artifacts/weekly_regression/$(date +%G-%V)/run_$i
+  colcon test --packages-select sj_launch --pytest-args -k "path_following_6dof_launch or path_following_complex_launch or mpc_visualization_topics_6dof_launch" --event-handlers console_direct+
+done
+colcon test-result --verbose
+```
+
+## 8. Validation Matrix (Minimum Required)
+- Fast gate:
 ```bash
 bash scripts/test_phased_fast.sh
 ```
-
-MPC + sim core:
+- Core stack:
 ```bash
 colcon test --packages-select sj_controller sj_sim --event-handlers console_direct+
 ```
-
-Launch behavior:
+- Launch behavior:
 ```bash
 colcon test --packages-select sj_launch --pytest-args -k "pipeline_launch or sim_6dof_launch or path_following_6dof_launch or path_following_complex_launch or mpc_visualization_topics_6dof_launch" --event-handlers console_direct+
 ```
-
-Optional long/full gates:
+- Optional full-lap gate:
 ```bash
 SJ_ENABLE_FULL_CIRCLE_TEST=1 colcon test --packages-select sj_launch --pytest-args -k path_following_6dof_launch --event-handlers console_direct+
 ```
 
-## 6. Immediate Next Actions (what to do first)
-1. Complete Phase 0 baseline capture and archive outputs under `artifacts/baseline_<date>/`.
-2. Implement Phase 1 maneuver logging protocol and run first ID dataset batch.
-3. Update `sim_controller_params_6dof.yaml` from ID results before touching MPC weights.
-4. Start Phase 3 only after Phase 2 gate is green.
+## 9. Immediate Next Actions
+1. Create handoff folder structure and templates under `artifacts/handoffs/` and `artifacts/weekly_regression/`.
+2. Run Phase 0 baseline and publish first weekly control report.
+3. Start Phase 1 with `Agent A` and `Agent E` paired on ID data + statistical protocol.
+4. Allow `Agent B/C/D` parallel work only after Phase 0 contracts are in place.
 
-## 7. Main Risks and Mitigations
-- Risk: MPC solver instability with higher-fidelity model.
-  - Mitigation: staged model alignment, keep fallback zero-command path mandatory.
-- Risk: overfitting tuning to one path type.
-  - Mitigation: enforce multi-path suite (`STRAIGHT`, `CIRCLE`, `COMPLEX`, `CHALLENGE`).
-- Risk: startup latency regression from solver/codegen path.
-  - Mitigation: retain startup benchmark artifact gate and track trend per commit.
-- Risk: frame/sign regressions (ENU/FLU/NED conversions).
-  - Mitigation: keep `test_enu_conventions.py`, yaw-sign tests, and TF checks in required set.
+## 10. Key Risks and Mitigations
+- Risk: solver instability after realism upgrades.
+  - Mitigation: staged phase gates and mandatory fallback checks.
+- Risk: hidden regressions from parallel agent work.
+  - Mitigation: ownership boundaries + artifact handoff contract + cross-agent review.
+- Risk: false confidence from low-sample wins.
+  - Mitigation: weekly repeated-run cadence, CIs/effect sizes, anti-p-hacking rules.
