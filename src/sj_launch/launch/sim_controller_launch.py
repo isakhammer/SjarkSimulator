@@ -25,8 +25,8 @@ def generate_launch_description():
     if 'QT_SCREEN_SCALE_FACTORS' in os.environ:
         plotjuggler_env['QT_SCREEN_SCALE_FACTORS'] = os.environ['QT_SCREEN_SCALE_FACTORS']
 
-    plotjuggler_layout = os.path.join(pkg_path, 'plot_juggler', 'default.xml')
-    config_path = os.path.join(pkg_path, 'config', 'sim_controller_params.yaml')
+    plotjuggler_layout = os.path.join(pkg_path, 'plot_juggler', '6dof.xml')
+    config_path = os.path.join(pkg_path, 'config', 'sim_controller_params_6dof.yaml')
 
     sim_node = Node(
         package='sj_sim',
@@ -92,7 +92,7 @@ def generate_launch_description():
             executable='rviz2',
             name="rviz2",
             output='screen',
-            arguments=['-d', os.path.join(pkg_path, 'rviz', 'default.rviz')],
+            arguments=['-d', os.path.join(pkg_path, 'rviz', '6dof.rviz')],
             condition=IfCondition(LaunchConfiguration("rviz")),
         ),
         Node(

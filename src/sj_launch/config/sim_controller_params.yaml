@@ -2,16 +2,16 @@ controller_node:
   ros__parameters:
     path_topic: /planner_ns/path
     mpc_dt: 0.1
-    horizon_steps: 20
-    ref_speed: 0.8
-    reference_lookahead_m: -1.0
+    horizon_steps: 30
+    ref_speed: 0.45
+    reference_lookahead_m: 0.6
     base_thrust: 15.0
-    thrust_min: -30.0
-    thrust_max: 30.0
-    delta_min: -1.0471975512
-    delta_max: 1.0471975512
+    thrust_min: -40.0
+    thrust_max: 40.0
+    delta_min: -0.9
+    delta_max: 0.9
     samples_per_meter: 4.0
-    max_proj_jump: 0.8
+    max_proj_jump: 0.35
     acados_codegen_dir: /tmp/sj_mpc_acados
     m: 70.0
     Iz: 10.0
@@ -22,25 +22,29 @@ controller_node:
     Nv: 5.0
     Nr: 40.0
     l: 0.5
-    model_use_coupling: false
-    weight_x: 20.0
-    weight_y: 20.0
-    weight_psi: 5.0
-    weight_u: 1.0
-    weight_v: 2.0
-    weight_r: 1.0
+    model_use_coupling: true
+    weight_x: 65.0
+    weight_y: 65.0
+    weight_psi: 20.0
+    weight_u: 1.2
+    weight_v: 3.5
+    weight_r: 2.4
     weight_thrust: 0.1
-    weight_delta: 0.1
-    weight_x_terminal: 30.0
-    weight_y_terminal: 30.0
-    weight_psi_terminal: 6.0
-    weight_u_terminal: 1.5
-    weight_v_terminal: 2.5
-    weight_r_terminal: 1.5
+    weight_delta: 0.08
+    weight_x_terminal: 120.0
+    weight_y_terminal: 120.0
+    weight_psi_terminal: 24.0
+    weight_u_terminal: 2.0
+    weight_v_terminal: 4.0
+    weight_r_terminal: 3.0
 
 sim_node:
   ros__parameters:
+    sim_model: 6dof
+    integrator: expmap
     m: 70.0
+    Ix: 10.0
+    Iy: 10.0
     Iz: 10.0
     Xu: 5.0
     Xuu: 1.0
@@ -48,11 +52,33 @@ sim_node:
     Yr: 5.0
     Nv: 5.0
     Nr: 40.0
+    Zw: 0.0
+    Kp: 0.0
+    Mq: 0.0
+    Yvv: 0.0
+    Zww: 0.0
+    Kpp: 0.0
+    Mqq: 0.0
+    Nrr: 0.0
+    added_mass_x: 0.0
+    added_mass_y: 0.0
+    added_mass_z: 0.0
+    added_mass_k: 0.0
+    added_mass_m: 0.0
+    added_mass_n: 0.0
+    r_g_x: 0.0
+    r_g_y: 0.0
+    r_g_z: 0.0
+    r_b_x: 0.0
+    r_b_y: 0.0
+    r_b_z: 0.0
+    weight: -1.0
+    buoyancy: -1.0
     l: 0.5
     dt: 0.02
     max_thrust: 40.0
     max_delta: 1.0471975512
-    max_delta_rate: 0.0
+    max_delta_rate: 2.0
 
 viz_node:
   ros__parameters:

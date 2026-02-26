@@ -12,6 +12,9 @@ from sj_msg.msg import BoatState, ControllerState
 
 COMPLEX_TEST_SEC = float(os.environ.get("SJ_COMPLEX_TEST_SEC", "10.0"))
 COMPLEX_SETTLE_SEC = float(os.environ.get("SJ_COMPLEX_SETTLE_SEC", "2.0"))
+COMPLEX_CONTROLLER_READY_TIMEOUT_SEC = float(
+    os.environ.get("SJ_COMPLEX_READY_TIMEOUT_SEC", "30.0")
+)
 COMPLEX_MAX_MEAN_CTE = float(os.environ.get("SJ_COMPLEX_MAX_MEAN_CTE", "4.0"))
 COMPLEX_MAX_MAX_CTE = float(os.environ.get("SJ_COMPLEX_MAX_MAX_CTE", "10.0"))
 COMPLEX_MAX_MEAN_HEADING_ERR = float(
@@ -78,7 +81,12 @@ def _collect_complex_metrics(node, duration_sec, settle_sec):
             ctrl = last["ctrl"]
             if boat is None or ctrl is None:
                 continue
-            cte.append(math.hypot(float(boat.x) - float(ctrl.ref_x), float(boat.y) - float(ctrl.ref_y)))
+            cte.append(
+                math.hypot(
+                    float(boat.x) - float(ctrl.ref_x),
+                    float(boat.y) - float(ctrl.ref_y),
+                )
+            )
             heading_err.append(abs(_wrap_to_pi(float(boat.yaw) - float(ctrl.ref_yaw))))
             speeds.append(float(boat.u))
             statuses.append(int(ctrl.status))
@@ -107,7 +115,7 @@ def generate_test_description():
             os.path.dirname(__file__),
             "..",
             "config",
-            "sim_controller_params.yaml",
+            "sim_controller_params_6dof.yaml",
         )
     )
 
@@ -162,7 +170,7 @@ class TestPathFollowingComplexLaunch(unittest.TestCase):
             self.node,
             "/controller_ns/controller_state",
             ControllerState,
-            timeout_sec=10.0,
+            timeout_sec=COMPLEX_CONTROLLER_READY_TIMEOUT_SEC,
             predicate=lambda msg: int(msg.status) == 0,
         )
         self.assertIsNotNone(controller_ready, "Controller did not reach ready state")

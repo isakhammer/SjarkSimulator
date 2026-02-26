@@ -82,14 +82,14 @@ lsc () {
     esac
   done
   if [ -n "$path_type" ]; then
-    ros2 launch sj_launch sim_controller_launch.py path_type:="$path_type" rviz:="$rviz" plotjuggler:="$plotjuggler"
+    ros2 launch sj_launch sim_controller_6dof_launch.py path_type:="$path_type" rviz:="$rviz" plotjuggler:="$plotjuggler"
   else
-    ros2 launch sj_launch sim_controller_launch.py rviz:="$rviz" plotjuggler:="$plotjuggler"
+    ros2 launch sj_launch sim_controller_6dof_launch.py rviz:="$rviz" plotjuggler:="$plotjuggler"
   fi
 }
 
 lsc6 () {
-  local path_type=""
+  local path_type="CHALLENGE"
   local rviz="false"
   local plotjuggler="false"
   for arg in "$@"; do
@@ -111,11 +111,7 @@ lsc6 () {
         ;;
     esac
   done
-  if [ -n "$path_type" ]; then
-    ros2 launch sj_launch sim_controller_6dof_launch.py path_type:="$path_type" rviz:="$rviz" plotjuggler:="$plotjuggler"
-  else
-    ros2 launch sj_launch sim_controller_6dof_launch.py rviz:="$rviz" plotjuggler:="$plotjuggler"
-  fi
+  ros2 launch sj_launch sim_controller_6dof_launch.py path_type:="$path_type" rviz:="$rviz" plotjuggler:="$plotjuggler"
 }
 
 

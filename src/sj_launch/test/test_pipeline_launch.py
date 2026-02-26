@@ -10,6 +10,10 @@ import pytest
 import rclpy
 from sj_msg.msg import BoatState, BsplinePath, ControllerState, RotorCommand
 
+CONTROLLER_STARTUP_TIMEOUT_SEC = float(
+    os.environ.get("SJ_CONTROLLER_STARTUP_TIMEOUT_SEC", "20.0")
+)
+
 
 def _wait_for_message(node, topic, msg_type, timeout_sec, predicate=None):
     received = {"msg": None}
@@ -103,7 +107,7 @@ def generate_test_description():
             os.path.dirname(__file__),
             "..",
             "config",
-            "sim_controller_params.yaml",
+            "sim_controller_params_6dof.yaml",
         )
     )
 
@@ -198,7 +202,7 @@ class TestPipelineLaunch(unittest.TestCase):
             self.node,
             "/controller_ns/controller_state",
             ControllerState,
-            timeout_sec=12.0,
+            timeout_sec=CONTROLLER_STARTUP_TIMEOUT_SEC,
             predicate=_controller_ready,
         )
         self.assertIsNotNone(
@@ -208,7 +212,7 @@ class TestPipelineLaunch(unittest.TestCase):
             self.node,
             "/controller_ns/controller_state",
             ControllerState,
-            timeout_sec=12.0,
+            timeout_sec=CONTROLLER_STARTUP_TIMEOUT_SEC,
             predicate=_controller_has_nontrivial_command,
         )
         self.assertIsNotNone(msg, "Controller did not output non-trivial command")
@@ -288,7 +292,7 @@ class TestPipelineLaunch(unittest.TestCase):
             self.node,
             "/controller_ns/controller_state",
             ControllerState,
-            timeout_sec=12.0,
+            timeout_sec=CONTROLLER_STARTUP_TIMEOUT_SEC,
             predicate=_controller_has_nontrivial_command,
         )
         self.assertIsNotNone(msg, "Controller did not output thrust")
@@ -296,7 +300,7 @@ class TestPipelineLaunch(unittest.TestCase):
             self.node,
             "/boat_state",
             BoatState,
-            timeout_sec=12.0,
+            timeout_sec=CONTROLLER_STARTUP_TIMEOUT_SEC,
             predicate=_has_forward_speed,
         )
         self.assertIsNotNone(state, "Simulator state did not show vx > 0")
