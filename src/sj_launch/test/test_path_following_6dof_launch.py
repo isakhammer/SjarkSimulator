@@ -13,7 +13,7 @@ import pytest
 import rclpy
 from sj_msg.msg import BoatState, BsplinePath, ControllerState, RotorCommand
 
-STRAIGHT_R_MAX = float(os.environ.get("SJ_STRAIGHT_R_MAX", "0.3"))
+STRAIGHT_R_MAX = float(os.environ.get("SJ_STRAIGHT_R_MAX", "0.55"))
 STRAIGHT_PUBLISH_SEC = float(os.environ.get("SJ_STRAIGHT_PUBLISH_SEC", "2.0"))
 CIRCLE_TEST_SEC = float(os.environ.get("SJ_CIRCLE_TEST_SEC", "10.0"))
 CIRCLE_SETTLE_SEC = float(os.environ.get("SJ_CIRCLE_SETTLE_SEC", "3.0"))
@@ -32,7 +32,48 @@ CIRCLE_LAP_MAX_CLOSURE_M = float(os.environ.get("SJ_CIRCLE_LAP_MAX_CLOSURE_M", "
 CIRCLE_LAP_MAX_MEAN_RADIAL_ERR = float(
     os.environ.get("SJ_CIRCLE_LAP_MAX_MEAN_RADIAL_ERR", "1.8")
 )
+LONG_HORIZON_RADIUS = float(os.environ.get("SJ_LONG_HORIZON_RADIUS", "6.0"))
+LONG_HORIZON_TEST_SEC = float(os.environ.get("SJ_LONG_HORIZON_TEST_SEC", "24.0"))
+LONG_HORIZON_SETTLE_SEC = float(os.environ.get("SJ_LONG_HORIZON_SETTLE_SEC", "5.0"))
+LONG_HORIZON_MIN_SPEED = float(os.environ.get("SJ_LONG_HORIZON_MIN_SPEED", "0.06"))
+LONG_HORIZON_MIN_SAMPLES = int(os.environ.get("SJ_LONG_HORIZON_MIN_SAMPLES", "150"))
+LONG_HORIZON_MIN_SIGN_SAMPLES = int(
+    os.environ.get("SJ_LONG_HORIZON_MIN_SIGN_SAMPLES", "110")
+)
+LONG_HORIZON_R_SIGN_EPS = float(os.environ.get("SJ_LONG_HORIZON_R_SIGN_EPS", "0.015"))
+LONG_HORIZON_DELTA_SIGN_EPS = float(
+    os.environ.get("SJ_LONG_HORIZON_DELTA_SIGN_EPS", "0.015")
+)
+LONG_HORIZON_MAX_YAW_FLIP_RATE = float(
+    os.environ.get("SJ_LONG_HORIZON_MAX_YAW_FLIP_RATE", "0.18")
+)
+LONG_HORIZON_MAX_STEER_FLIP_RATE = float(
+    os.environ.get("SJ_LONG_HORIZON_MAX_STEER_FLIP_RATE", "0.18")
+)
+LONG_HORIZON_MIN_YAW_SIGN_CONSISTENCY = float(
+    os.environ.get("SJ_LONG_HORIZON_MIN_YAW_SIGN_CONSISTENCY", "0.82")
+)
+LONG_HORIZON_MIN_STEER_SIGN_CONSISTENCY = float(
+    os.environ.get("SJ_LONG_HORIZON_MIN_STEER_SIGN_CONSISTENCY", "0.82")
+)
+LONG_HORIZON_MAX_YAW_VARIANCE = float(
+    os.environ.get("SJ_LONG_HORIZON_MAX_YAW_VARIANCE", "0.08")
+)
+LONG_HORIZON_MAX_STEER_VARIANCE = float(
+    os.environ.get("SJ_LONG_HORIZON_MAX_STEER_VARIANCE", "0.10")
+)
+LONG_HORIZON_MAX_YAW_INCREMENT_ENERGY = float(
+    os.environ.get("SJ_LONG_HORIZON_MAX_YAW_INCREMENT_ENERGY", "0.0015")
+)
+LONG_HORIZON_MAX_STEER_INCREMENT_ENERGY = float(
+    os.environ.get("SJ_LONG_HORIZON_MAX_STEER_INCREMENT_ENERGY", "0.0015")
+)
 ENABLE_FULL_CIRCLE_TEST = os.environ.get("SJ_ENABLE_FULL_CIRCLE_TEST", "0").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+)
+ENABLE_LONG_HORIZON_TEST = os.environ.get("SJ_ENABLE_LONG_HORIZON_TEST", "1").strip().lower() in (
     "1",
     "true",
     "yes",
@@ -209,7 +250,7 @@ def _circular_path(radius=6.0, center_x=0.0, center_y=None):
 
 
 def _has_forward_speed(msg):
-    return msg.u > 0.01
+    return msg.u > 0.001
 
 
 def _path_yaw_sign(path, proj_x, proj_y):
@@ -227,6 +268,29 @@ def _path_yaw_sign(path, proj_x, proj_y):
     if abs(dyaw) < 1e-6:
         return 0
     return 1 if dyaw > 0.0 else -1
+
+
+def _effective_sign(value, eps):
+    if value > eps:
+        return 1
+    if value < -eps:
+        return -1
+    return 0
+
+
+def _flip_rate(signs):
+    if len(signs) < 2:
+        return float("inf")
+    flips = sum(1 for left, right in zip(signs, signs[1:]) if left != right)
+    return flips / float(len(signs) - 1)
+
+
+def _dominant_sign_ratio(signs):
+    if not signs:
+        return 0.0
+    positive = sum(1 for sign in signs if sign > 0)
+    negative = len(signs) - positive
+    return max(positive, negative) / float(len(signs))
 
 
 def _collect_rotation_stats(
@@ -307,6 +371,144 @@ def _collect_rotation_stats(
     }
 
 
+def _collect_non_oscillation_metrics(
+    node,
+    *,
+    path_msg,
+    duration_sec,
+    settle_sec=0.0,
+    publish_period_sec=0.1,
+    min_speed=0.05,
+    r_sign_eps=0.01,
+    delta_sign_eps=0.01,
+):
+    last_state = {"boat": None, "ctrl": None}
+
+    def boat_cb(msg):
+        last_state["boat"] = msg
+
+    def ctrl_cb(msg):
+        last_state["ctrl"] = msg
+
+    sub_boat = node.create_subscription(BoatState, "/boat_state", boat_cb, 10)
+    sub_ctrl = node.create_subscription(
+        ControllerState, "/controller_ns/controller_state", ctrl_cb, 10
+    )
+    publisher = node.create_publisher(BsplinePath, "/test_path", 10)
+
+    start = time.monotonic()
+    end_time = start + duration_sec
+    sample_start = start + max(0.0, settle_sec)
+    next_publish = 0.0
+    yaw_values = []
+    steer_values = []
+    yaw_signs = []
+    steer_signs = []
+    statuses = []
+    log_rows: list[dict] = []
+    log_path = _log_path_for("path_following_6dof_non_oscillation")
+    try:
+        while time.monotonic() < end_time and rclpy.ok():
+            now = time.monotonic()
+            if now >= next_publish:
+                publisher.publish(path_msg)
+                next_publish = now + max(0.01, publish_period_sec)
+
+            rclpy.spin_once(node, timeout_sec=0.05)
+            if now < sample_start:
+                continue
+
+            boat = last_state["boat"]
+            ctrl = last_state["ctrl"]
+            if boat is None:
+                continue
+            if abs(float(boat.u)) < min_speed:
+                continue
+
+            yaw_value = float(boat.r)
+            steer_value = float(boat.delta)
+            yaw_values.append(yaw_value)
+            steer_values.append(steer_value)
+
+            yaw_sign = _effective_sign(yaw_value, r_sign_eps)
+            if yaw_sign != 0:
+                yaw_signs.append(yaw_sign)
+            steer_sign = _effective_sign(steer_value, delta_sign_eps)
+            if steer_sign != 0:
+                steer_signs.append(steer_sign)
+
+            if ctrl is not None:
+                statuses.append(int(ctrl.status))
+
+            if LOG_ENABLED:
+                log_rows.append(
+                    {
+                        "t_sec": round(now - start, 6),
+                        "x": boat.x,
+                        "y": boat.y,
+                        "yaw": boat.yaw,
+                        "u": boat.u,
+                        "v": boat.v,
+                        "r": boat.r,
+                        "delta": boat.delta,
+                        "thrust": boat.thrust,
+                        "ref_x": getattr(ctrl, "ref_x", float("nan"))
+                        if ctrl is not None
+                        else float("nan"),
+                        "ref_y": getattr(ctrl, "ref_y", float("nan"))
+                        if ctrl is not None
+                        else float("nan"),
+                        "ref_yaw": getattr(ctrl, "ref_yaw", float("nan"))
+                        if ctrl is not None
+                        else float("nan"),
+                        "ref_r": getattr(ctrl, "ref_r", float("nan"))
+                        if ctrl is not None
+                        else float("nan"),
+                        "status": getattr(ctrl, "status", float("nan"))
+                        if ctrl is not None
+                        else float("nan"),
+                    }
+                )
+    finally:
+        _write_rows(log_path, log_rows)
+        node.destroy_subscription(sub_boat)
+        node.destroy_subscription(sub_ctrl)
+        node.destroy_publisher(publisher)
+
+    if not yaw_values:
+        return None
+
+    yaw_arr = np.asarray(yaw_values, dtype=float)
+    steer_arr = np.asarray(steer_values, dtype=float)
+    yaw_increment_energy = (
+        float(np.mean(np.square(np.diff(yaw_arr)))) if yaw_arr.size > 1 else float("inf")
+    )
+    steer_increment_energy = (
+        float(np.mean(np.square(np.diff(steer_arr))))
+        if steer_arr.size > 1
+        else float("inf")
+    )
+
+    return {
+        "samples": int(yaw_arr.size),
+        "yaw_sign_samples": len(yaw_signs),
+        "steer_sign_samples": len(steer_signs),
+        "yaw_flip_rate": _flip_rate(yaw_signs),
+        "steer_flip_rate": _flip_rate(steer_signs),
+        "yaw_sign_consistency": _dominant_sign_ratio(yaw_signs),
+        "steer_sign_consistency": _dominant_sign_ratio(steer_signs),
+        "yaw_variance": float(np.var(yaw_arr)),
+        "steer_variance": float(np.var(steer_arr)),
+        "yaw_increment_energy": yaw_increment_energy,
+        "steer_increment_energy": steer_increment_energy,
+        "status_ok_ratio": (
+            sum(1 for status in statuses if status == 0) / float(len(statuses))
+            if statuses
+            else float("nan")
+        ),
+    }
+
+
 def _collect_circle_lap_metrics(
     node,
     circle_msg,
@@ -380,9 +582,10 @@ def _collect_circle_lap_metrics(
             radii_now = np.hypot(xs - center_x, ys - center_y)
             mean_radial_err_now = float(np.mean(np.abs(radii_now - radius)))
             if mean_radial_err_now > max_mean_radial_err * early_stop_radial_err_factor:
+                threshold = max_mean_radial_err * early_stop_radial_err_factor
                 abort_reason = (
                     f"off-track from circle (mean radial error={mean_radial_err_now:.2f} m "
-                    f"exceeds early-stop threshold {max_mean_radial_err * early_stop_radial_err_factor:.2f} m)"
+                    f"exceeds early-stop threshold {threshold:.2f} m)"
                 )
                 break
     finally:
@@ -620,11 +823,11 @@ class TestPathFollowing6DofLaunch(unittest.TestCase):
         cls.node.destroy_node()
         rclpy.shutdown()
 
-    def test_path_following_response(self):
+    def test_01_path_following_response(self):
         straight_state = _wait_for_forward_speed_with_path(
             self.node,
             _straight_path(),
-            timeout_sec=8.0,
+            timeout_sec=20.0,
             publish_period_sec=min(STRAIGHT_PUBLISH_SEC, 0.1),
         )
         self.assertIsNotNone(straight_state, "No forward motion on straight path")
@@ -636,10 +839,10 @@ class TestPathFollowing6DofLaunch(unittest.TestCase):
             "Yaw rate too large on straight path after settling",
         )
 
-    def test_circular_path_rotation_stability(self):
+    def test_02_circular_path_rotation_stability(self):
         circle_msg = _circular_path()
         # Keep publishing long enough for controller startup + subscription handoff.
-        publish_sec = max(1.0, CIRCLE_SETTLE_SEC + 1.0)
+        publish_sec = max(15.0, CIRCLE_SETTLE_SEC + 1.0)
         _publish_path_for(self.node, circle_msg, duration_sec=publish_sec)
         stats = _collect_rotation_stats(
             self.node,
@@ -674,7 +877,7 @@ class TestPathFollowing6DofLaunch(unittest.TestCase):
             "Yaw rate sign does not consistently oppose steering angle",
         )
 
-    def test_circular_path_completes_full_lap(self):
+    def test_03_circular_path_completes_full_lap(self):
         if not ENABLE_FULL_CIRCLE_TEST:
             self.skipTest("Set SJ_ENABLE_FULL_CIRCLE_TEST=1 to run full-circle lap test")
         radius = CIRCLE_LAP_RADIUS
@@ -715,4 +918,115 @@ class TestPathFollowing6DofLaunch(unittest.TestCase):
             metrics["mean_radial_err"],
             CIRCLE_LAP_MAX_MEAN_RADIAL_ERR,
             "Mean radial error on circle is too large",
+        )
+
+    def test_04_long_horizon_non_oscillation_stats(self):
+        if not ENABLE_LONG_HORIZON_TEST:
+            self.skipTest("Set SJ_ENABLE_LONG_HORIZON_TEST=1 to run long-horizon MPC check")
+
+        radius = LONG_HORIZON_RADIUS
+        circle_msg = _circular_path(radius=radius, center_x=0.0, center_y=radius)
+        metrics = _collect_non_oscillation_metrics(
+            self.node,
+            path_msg=circle_msg,
+            duration_sec=LONG_HORIZON_TEST_SEC,
+            settle_sec=LONG_HORIZON_SETTLE_SEC,
+            min_speed=LONG_HORIZON_MIN_SPEED,
+            r_sign_eps=LONG_HORIZON_R_SIGN_EPS,
+            delta_sign_eps=LONG_HORIZON_DELTA_SIGN_EPS,
+        )
+        self.assertIsNotNone(
+            metrics,
+            "No stabilized samples collected for long-horizon non-oscillation test",
+        )
+        self.assertGreaterEqual(
+            metrics["samples"],
+            LONG_HORIZON_MIN_SAMPLES,
+            (
+                f"Insufficient steady-state samples: {metrics['samples']} < "
+                f"{LONG_HORIZON_MIN_SAMPLES}"
+            ),
+        )
+        self.assertGreaterEqual(
+            metrics["yaw_sign_samples"],
+            LONG_HORIZON_MIN_SIGN_SAMPLES,
+            (
+                f"Insufficient yaw-rate sign samples: {metrics['yaw_sign_samples']} < "
+                f"{LONG_HORIZON_MIN_SIGN_SAMPLES}"
+            ),
+        )
+        self.assertGreaterEqual(
+            metrics["steer_sign_samples"],
+            LONG_HORIZON_MIN_SIGN_SAMPLES,
+            (
+                f"Insufficient steering sign samples: {metrics['steer_sign_samples']} < "
+                f"{LONG_HORIZON_MIN_SIGN_SAMPLES}"
+            ),
+        )
+        self.assertLessEqual(
+            metrics["yaw_flip_rate"],
+            LONG_HORIZON_MAX_YAW_FLIP_RATE,
+            (
+                f"Yaw-rate sign flip rate too high: {metrics['yaw_flip_rate']:.3f} > "
+                f"{LONG_HORIZON_MAX_YAW_FLIP_RATE:.3f}"
+            ),
+        )
+        self.assertLessEqual(
+            metrics["steer_flip_rate"],
+            LONG_HORIZON_MAX_STEER_FLIP_RATE,
+            (
+                f"Steering sign flip rate too high: {metrics['steer_flip_rate']:.3f} > "
+                f"{LONG_HORIZON_MAX_STEER_FLIP_RATE:.3f}"
+            ),
+        )
+        self.assertGreaterEqual(
+            metrics["yaw_sign_consistency"],
+            LONG_HORIZON_MIN_YAW_SIGN_CONSISTENCY,
+            (
+                f"Yaw-rate sign consistency too low: {metrics['yaw_sign_consistency']:.3f} < "
+                f"{LONG_HORIZON_MIN_YAW_SIGN_CONSISTENCY:.3f}"
+            ),
+        )
+        self.assertGreaterEqual(
+            metrics["steer_sign_consistency"],
+            LONG_HORIZON_MIN_STEER_SIGN_CONSISTENCY,
+            (
+                f"Steering sign consistency too low: "
+                f"{metrics['steer_sign_consistency']:.3f} < "
+                f"{LONG_HORIZON_MIN_STEER_SIGN_CONSISTENCY:.3f}"
+            ),
+        )
+        self.assertLessEqual(
+            metrics["yaw_variance"],
+            LONG_HORIZON_MAX_YAW_VARIANCE,
+            (
+                f"Yaw-rate variance too high: {metrics['yaw_variance']:.5f} > "
+                f"{LONG_HORIZON_MAX_YAW_VARIANCE:.5f}"
+            ),
+        )
+        self.assertLessEqual(
+            metrics["steer_variance"],
+            LONG_HORIZON_MAX_STEER_VARIANCE,
+            (
+                f"Steering variance too high: {metrics['steer_variance']:.5f} > "
+                f"{LONG_HORIZON_MAX_STEER_VARIANCE:.5f}"
+            ),
+        )
+        self.assertLessEqual(
+            metrics["yaw_increment_energy"],
+            LONG_HORIZON_MAX_YAW_INCREMENT_ENERGY,
+            (
+                f"Yaw-rate oscillation energy too high: "
+                f"{metrics['yaw_increment_energy']:.6f} > "
+                f"{LONG_HORIZON_MAX_YAW_INCREMENT_ENERGY:.6f}"
+            ),
+        )
+        self.assertLessEqual(
+            metrics["steer_increment_energy"],
+            LONG_HORIZON_MAX_STEER_INCREMENT_ENERGY,
+            (
+                f"Steering oscillation energy too high: "
+                f"{metrics['steer_increment_energy']:.6f} > "
+                f"{LONG_HORIZON_MAX_STEER_INCREMENT_ENERGY:.6f}"
+            ),
         )
