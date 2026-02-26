@@ -27,7 +27,8 @@ def generate_launch_description():
 
     plotjuggler_layout = os.path.join(pkg_path, "plot_juggler", "6dof.xml")
 
-    config_path = os.path.join(pkg_path, "config", "sim_controller_params_6dof.yaml")
+    default_config_path = os.path.join(pkg_path, "config", "sim_controller_params_6dof.yaml")
+    config_path = LaunchConfiguration("config")
 
     sim_node = Node(
         package="sj_sim",
@@ -45,6 +46,11 @@ def generate_launch_description():
                 "Planner path type "
                 "(CHALLENGE, CIRCLE, SQUARE_SINUS, STRAIGHT, SQUIRCLE, COMPLEX)."
             ),
+        ),
+        DeclareLaunchArgument(
+            "config",
+            default_value=default_config_path,
+            description="Path to simulator/controller YAML config.",
         ),
         DeclareLaunchArgument(
             "rviz",

@@ -70,6 +70,10 @@ class BoatSimNode(Node):
             "weight": -1.0,
             "buoyancy": -1.0,
             "l": 0.5,
+            # Vertical lever arm from body origin/CG to thruster force
+            # application point (+z up). Nonzero values create natural roll/pitch
+            # moments from lateral/longitudinal thrust via r x F.
+            "thruster_z_offset_m": 0.0,
             "dt": 0.05,
             "max_thrust": 40.0,
             "max_delta": 1.57079632679,
@@ -116,6 +120,7 @@ class BoatSimNode(Node):
             "weight",
             "buoyancy",
             "l",
+            "thruster_z_offset_m",
         )
         params = {name: float(self.get_parameter(name).value) for name in param_names}
         self.params = params
@@ -260,8 +265,18 @@ class BoatSimNode(Node):
         # Run physics
         x_force = self.thrust * math.cos(self.delta)
         y_force = self.thrust * math.sin(self.delta)
+        z_thr = float(self.params["thruster_z_offset_m"])
+        roll_moment = -z_thr * y_force
+        pitch_moment = z_thr * x_force
         tau = np.array(
-            [x_force, y_force, 0.0, 0.0, 0.0, -self.params["l"] * y_force],
+            [
+                x_force,
+                y_force,
+                0.0,
+                roll_moment,
+                pitch_moment,
+                -self.params["l"] * y_force,
+            ],
             dtype=float,
         )
         self.state_full = self.sim.step(

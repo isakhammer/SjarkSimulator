@@ -62,10 +62,14 @@ lsc () {
   local path_type=""
   local rviz="false"
   local plotjuggler="false"
+  local config=""
   for arg in "$@"; do
     case "$arg" in
       --PATH=*)
         path_type="${arg#--PATH=}"
+        ;;
+      --CONFIG=*)
+        config="${arg#--CONFIG=}"
         ;;
       --RVIZ|--rviz)
         rviz="true"
@@ -81,10 +85,14 @@ lsc () {
         ;;
     esac
   done
+  local cfg_arg=()
+  if [ -n "$config" ]; then
+    cfg_arg=("config:=$config")
+  fi
   if [ -n "$path_type" ]; then
-    ros2 launch sj_launch sim_controller_6dof_launch.py path_type:="$path_type" rviz:="$rviz" plotjuggler:="$plotjuggler"
+    ros2 launch sj_launch sim_controller_6dof_launch.py "${cfg_arg[@]}" path_type:="$path_type" rviz:="$rviz" plotjuggler:="$plotjuggler"
   else
-    ros2 launch sj_launch sim_controller_6dof_launch.py rviz:="$rviz" plotjuggler:="$plotjuggler"
+    ros2 launch sj_launch sim_controller_6dof_launch.py "${cfg_arg[@]}" rviz:="$rviz" plotjuggler:="$plotjuggler"
   fi
 }
 
@@ -92,10 +100,14 @@ lsc6 () {
   local path_type="CHALLENGE"
   local rviz="false"
   local plotjuggler="false"
+  local config=""
   for arg in "$@"; do
     case "$arg" in
       --PATH=*)
         path_type="${arg#--PATH=}"
+        ;;
+      --CONFIG=*)
+        config="${arg#--CONFIG=}"
         ;;
       --RVIZ|--rviz)
         rviz="true"
@@ -111,7 +123,11 @@ lsc6 () {
         ;;
     esac
   done
-  ros2 launch sj_launch sim_controller_6dof_launch.py path_type:="$path_type" rviz:="$rviz" plotjuggler:="$plotjuggler"
+  local cfg_arg=()
+  if [ -n "$config" ]; then
+    cfg_arg=("config:=$config")
+  fi
+  ros2 launch sj_launch sim_controller_6dof_launch.py "${cfg_arg[@]}" path_type:="$path_type" rviz:="$rviz" plotjuggler:="$plotjuggler"
 }
 
 
@@ -124,6 +140,7 @@ alias lsc6c='lsc6 --PATH=CIRCLE'
 alias lsc6s='lsc6 --PATH=STRAIGHT'
 alias lsc6q='lsc6 --PATH=SQUIRCLE'
 alias lsc6x='lsc6 --PATH=COMPLEX'
+alias lsc6roll='lsc6 --CONFIG=/root/code/src/sj_launch/config/sim_controller_params_6dof_rollfun.yaml'
 
 alias testd='SJ_TEST_LOG_DIR=/root/code/log/sj_test_results sudo bash test_docker.sh'
 
