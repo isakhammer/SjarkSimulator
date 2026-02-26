@@ -1,53 +1,135 @@
-# Project Guidelines
+# 6DOF + MPC Execution Guidelines
 
-These guidelines keep the SjarkSimulator ROS 2 workspace consistent, testable, and easy to evolve.
+These guidelines define how to execute the strategy in this repository with repeatable evidence and low regression risk.
 
-## Workspace Expectations
+## 1. Scope and Ownership
+- Primary system: `sj_sim` + `sj_controller` + `sj_launch` + `sj_planner` + `sj_viz`.
+- Primary config: `src/sj_launch/config/sim_controller_params_6dof.yaml`.
+- Primary launch entrypoint: `src/sj_launch/launch/sim_controller_6dof_launch.py`.
+- Primary artifacts folder: `artifacts/`.
 
-- Work from the repo root and build with `colcon build --symlink-install`.
-- Source the overlay before running nodes: `source install/setup.bash`.
-- Do not commit generated artifacts in `build/`, `install/`, or `log/`.
-- Run and test the system inside the Docker container defined by the root `Dockerfile`.
-- Build LaTeX documentation in a separate Docker container via `./build_overview_docker.sh`.
+## 2. Working Mode (Always)
+1. Build from repo root with overlay semantics:
+```bash
+colcon build --symlink-install
+source install/setup.bash
+```
+2. Prefer containerized runs when acados/ROS dependencies are involved.
+3. Keep generated output out of commits (`build/`, `install/`, `log/`) unless explicitly needed for analysis evidence.
 
-## Package Boundaries
+## 3. Required Validation by Change Type
 
-- Keep shared utilities in `src/sj_utils`; avoid duplicating helpers across packages.
-- Put ROS interfaces only in `src/sj_msg` (msgs/srvs/actions).
-- Launch and config assets belong in `src/sj_launch/launch` and `src/sj_launch/config`.
-- Put reusable computational procedures (splines, geometry, matrix ops, ODE integrators) in `src/sj_utils` and cover them with tests.
+## 3.1 If you modify `src/sj_sim/**`
+Required:
+```bash
+bash scripts/test_phased_fast.sh
+colcon test --packages-select sj_sim --event-handlers console_direct+
+colcon test --packages-select sj_launch --pytest-args -k "sim_6dof_launch or path_following_6dof_launch" --event-handlers console_direct+
+```
+Evidence to record:
+- integrator behavior and stability notes (`src/sj_sim/tools/benchmark_integrators.py` if relevant)
+- yaw-sign and ENU convention checks remain green
 
-## ROS Node Organization
+## 3.2 If you modify `src/sj_controller/**`
+Required:
+```bash
+bash scripts/test_phased_fast.sh
+colcon test --packages-select sj_controller --event-handlers console_direct+
+colcon test --packages-select sj_launch --pytest-args -k "pipeline_launch or path_following_6dof_launch or path_following_complex_launch or mpc_visualization_topics_6dof_launch" --event-handlers console_direct+
+```
+Evidence to record:
+- solver status ratio
+- `solve_time_ms` distribution
+- command saturation ratio and fallback behavior
 
-- Keep ROS-specific logic in `*_node.py` (message parsing, callbacks, timers, publishers/subscribers).
-- Move domain logic into non-node modules (for example, `control.py`, `planner.py`, `simulation.py`) that handle math, projections, and controller selection.
-- Apply this split consistently across control, simulation, planner, and state estimation packages.
-- The only visualization node should live in `sj_viz` and act as a listener-only client (no control or pipeline dependencies).
-- Core logic must be ROS-agnostic; only node files and visualization code should import or depend on ROS APIs.
+## 3.3 If you modify `src/sj_planner/**` or path projection logic in `src/sj_utils/**`
+Required:
+```bash
+colcon test --packages-select sj_utils sj_planner --event-handlers console_direct+
+colcon test --packages-select sj_launch --pytest-args -k "pipeline_launch or path_following_6dof_launch or path_following_complex_launch" --event-handlers console_direct+
+```
+Evidence to record:
+- projection continuity (`ProjectionTracker`) under closed/open paths
+- CTE and heading-error impact on COMPLEX path test
 
-## Modeling & Control Changes
+## 3.4 If you modify launch/viz (`src/sj_launch/**`, `src/sj_viz/**`)
+Required:
+```bash
+colcon test --packages-select sj_launch sj_viz --event-handlers console_direct+
+colcon test --packages-select sj_launch --pytest-args -k "pipeline_launch or sim_6dof_launch or mpc_visualization_topics_6dof_launch" --event-handlers console_direct+
+```
+Evidence to record:
+- required topics publish and update multiple times
+- TF and marker/topic validity preserved
 
-- Keep units in SI and document frames and sign conventions for dynamics.
-- When changing dynamics, update related control assumptions and tests.
-- Prefer parameters in YAML (for example, `src/sj_launch/config/sim_controller_params.yaml`).
+## 4. Data and Identification Protocol
 
-## Testing & Linting
+## 4.1 Required logged signals
+Minimum fields per run (from `/boat_state`, `/controller_state`, `/cmd_rotor`):
+- pose/attitude: `x,y,z,qw,qx,qy,qz,roll,pitch,yaw`
+- velocities: `u,v,w,p,q,r`
+- accelerations: `u_dot,v_dot,w_dot,p_dot,q_dot,r_dot`
+- force decomposition: `tau_*`, `damping_*`, `coriolis_rb_*`, `coriolis_a_*`, `restoring_*`
+- control diagnostics: `status, solve_time_ms, cost, cmd_thrust, cmd_delta`
 
-- Run `ct` (from `common_scripts.sh`) after implementing features to execute `colcon test` and print results.
-- Maintain linter coverage (`flake8`, `pep257`, `xmllint`) when adding files.
-- Docker test runs (`test_docker.sh` or `testd`) write CSV logs to `log/sj_test_results` by default; override with `SJ_TEST_LOG_DIR`.
+## 4.2 Maneuver set for parameter ID
+Use at least:
+1. straight thrust ramp (surge fit)
+2. coast-down (drag fit)
+3. constant-delta left/right circles (yaw/sway coupling)
+4. steering reversals (rate and sign behavior)
 
-## Planning & Documentation
+Store outputs in:
+- `artifacts/id/<YYYYMMDD>/raw/*.csv`
+- `artifacts/id/<YYYYMMDD>/report.md`
 
-- Use `.agent_md/Plans.md` to track multi-step changes and decisions.
-- Update `.agent_md/AGENTS.md` if workflows or commands change.
-- Only keep a `README.md` at the repo root; prefer inline documentation in
-  each file over package-level READMEs.
-- Keep the LaTeX overview as a single file in `latex/main.tex`; update
-  inline TikZ blocks when regenerating figures.
+## 4.3 Acceptance for ID update
+- Held-out normalized RMSE <= 15% for targeted channels.
+- Updated parameter file committed with traceable artifact reference.
 
-## Collaboration Expectations
+## 5. Runtime Metrics and Gates
 
-- When tasks are vague or risky, pause and ask clarifying questions before making changes.
-- Do not create commits without explicit user approval.
-- Offer alternatives and call out potential issues when a request looks unsafe or suboptimal.
+Track these in every integrated benchmark batch:
+- `status_ok_ratio`: target `>= 0.98`
+- `solve_time_ms` p95: target `<= 20 ms`
+- `controller_loop_time_ms` p95: target `<= 20 ms`
+- `command_bound_violation_count`: target `0`
+- startup post-ready command and motion (`test_mpc_visualization_topics_6dof_launch.py`): `<= 1.0 s`
+
+Recommended startup artifact path:
+- `artifacts/startup_benchmark_6dof.json`
+
+## 6. Experiment Workflow
+1. Baseline first (no code changes): run fast + launch gates.
+2. Single-variable changes only (one model/control dimension at a time).
+3. Run offline stress loops (`scripts/mpc_fossen_benchmark.py`) before full launch tests.
+4. Run failure-protocol analysis (`scripts/safety_protocol_analysis.py`) before merge/release freezes.
+5. Save all benchmark outputs under `artifacts/` with date and config hash.
+
+## 7. Risk Controls (Must Keep)
+- Keep `clamp_rotor_command(...)` zero fallback semantics intact on nonzero solver status or non-finite command.
+- Keep actuator hard limits synchronized between config and controller checks.
+- Preserve ENU/FLU frame conventions; any conversion toggle change requires corresponding tests.
+- Do not couple visualization nodes back into control or simulation paths.
+
+## 8. Definition of Done for Major Changes
+A change is done only if all are true:
+1. Required tests for touched packages pass.
+2. No regression in mandatory launch metrics.
+3. New behavior has artifact evidence in `artifacts/`.
+4. Parameter/config changes are traceable to a report or benchmark.
+5. Residual risks and follow-ups are documented in the PR/commit message.
+
+## 9. Release Candidate Checklist
+Run in order:
+```bash
+bash scripts/test_phased_fast.sh
+colcon test --packages-select sj_sim sj_controller sj_launch sj_planner sj_viz --event-handlers console_direct+
+colcon test-result --verbose
+```
+Optional hardening gates:
+```bash
+SJ_ENABLE_FULL_CIRCLE_TEST=1 colcon test --packages-select sj_launch --pytest-args -k path_following_6dof_launch --event-handlers console_direct+
+```
+
+Promote to release-candidate only when all mandatory gates are green and artifacts are updated.
