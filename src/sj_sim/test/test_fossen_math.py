@@ -3,6 +3,7 @@ import math
 import numpy as np
 
 from sj_sim.fossen import (
+    Fossen6DOF,
     coriolis_from_mass_matrix,
     normalize_quaternion_wxyz,
     quaternion_derivative_wxyz,
@@ -10,7 +11,6 @@ from sj_sim.fossen import (
     rotation_matrix_from_quaternion_wxyz,
     skew,
 )
-from sj_sim.Boat3DOF import Boat3DOF
 
 
 def _yaw_from_quaternion_wxyz(quaternion_wxyz):
@@ -80,7 +80,7 @@ def test_quaternion_kinematics_matches_constant_yaw_rate():
     assert abs(yaw - expected) < 5e-4
 
 
-def test_planar_matrix_form_matches_boat3dof_dynamics():
+def test_planar_matrix_form_matches_manual_planar_dynamics():
     params = {
         "m": 70.0,
         "Iz": 10.0,
@@ -92,13 +92,24 @@ def test_planar_matrix_form_matches_boat3dof_dynamics():
         "Nr": 40.0,
         "l": 0.5,
     }
-    boat = Boat3DOF(params)
+    d_linear = np.zeros((6, 6), dtype=float)
+    d_linear[0, 0] = params["Xu"]
+    d_linear[1, 1] = params["Yv"]
+    d_linear[1, 5] = params["Yr"]
+    d_linear[5, 1] = params["Nv"]
+    d_linear[5, 5] = params["Nr"]
+    d_quad = np.zeros((6, 6), dtype=float)
+    d_quad[0, 0] = params["Xuu"]
+    model = Fossen6DOF(
+        mass_kg=params["m"],
+        inertia_cg_kgm2=np.diag([1.0, 1.0, params["Iz"]]),
+        linear_damping=d_linear,
+        quadratic_damping=d_quad,
+    )
 
     state = np.array([1.2, -0.7, 0.3, 2.0, -0.4, 0.25], dtype=float)
     thrust = 15.0
     delta = -0.2
-
-    dx_ref = boat.dynamics(state, thrust, delta)
 
     x, y, psi, u, v, r = state
     dx = u * math.cos(psi) - v * math.sin(psi)
@@ -123,5 +134,9 @@ def test_planar_matrix_form_matches_boat3dof_dynamics():
     tau = np.array([x_force, y_force, n_moment], dtype=float)
     nu_dot = np.array([1.0 / m, 1.0 / m, 1.0 / iz], dtype=float) * (tau - c_nu - d_vec)
     dx_mat = np.array([dx, dy, dpsi, nu_dot[0], nu_dot[1], nu_dot[2]], dtype=float)
+    nu = np.array([u, v, 0.0, 0.0, 0.0, r], dtype=float)
+    tau6 = np.array([x_force, y_force, 0.0, 0.0, 0.0, n_moment], dtype=float)
+    nu_dot_6dof = model.dynamics(nu, tau6)
+    dx_6dof = np.array([dx, dy, dpsi, nu_dot_6dof[0], nu_dot_6dof[1], nu_dot_6dof[5]])
 
-    np.testing.assert_allclose(dx_mat, dx_ref, atol=1e-12)
+    np.testing.assert_allclose(dx_mat, dx_6dof, atol=1e-12)

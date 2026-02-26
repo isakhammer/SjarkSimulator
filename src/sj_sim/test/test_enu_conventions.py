@@ -3,22 +3,7 @@ import math
 import numpy as np
 import pytest
 
-from sj_sim.Boat3DOF import Boat3DOF
-from sj_sim.fossen import rotation_matrix_from_quaternion_wxyz
-
-
-def _default_params():
-    return {
-        "m": 70.0,
-        "Iz": 10.0,
-        "Xu": 5.0,
-        "Xuu": 1.0,
-        "Yv": 40.0,
-        "Yr": 5.0,
-        "Nv": 5.0,
-        "Nr": 40.0,
-        "l": 0.5,
-    }
+from sj_sim.fossen import Fossen6DOF, rotation_matrix_from_quaternion_wxyz
 
 
 @pytest.mark.parametrize(
@@ -31,10 +16,17 @@ def _default_params():
         (math.pi / 2.0, 0.0, 1.0, -1.0, 0.0),
     ],
 )
-def test_boat3dof_kinematics_enu(psi, u, v, expected_dx, expected_dy):
-    boat = Boat3DOF(_default_params())
-    state = np.array([0.0, 0.0, psi, u, v, 0.0], dtype=float)
-    dx = boat.dynamics(state, thrust=0.0, delta=0.0)
+def test_fossen6dof_planar_kinematics_enu(psi, u, v, expected_dx, expected_dy):
+    model = Fossen6DOF(
+        mass_kg=10.0,
+        inertia_cg_kgm2=np.diag([1.0, 1.0, 1.0]),
+    )
+    state = np.zeros(13, dtype=float)
+    state[3] = math.cos(psi / 2.0)
+    state[6] = math.sin(psi / 2.0)
+    state[7] = u
+    state[8] = v
+    dx = model.state_derivative(state, np.zeros(6, dtype=float))
 
     assert math.isclose(dx[0], expected_dx, abs_tol=1e-6)
     assert math.isclose(dx[1], expected_dy, abs_tol=1e-6)
