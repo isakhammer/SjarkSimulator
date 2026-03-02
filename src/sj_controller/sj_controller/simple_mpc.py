@@ -35,15 +35,20 @@ def build_reference_trajectory(
     proj_t: float,
     current_yaw: float,
     ref_speed: float,
+    ref_speed_min: float,
+    ref_speed_max_lat_acc: float,
     horizon_steps: int,
     dt: float,
     base_thrust: float,
 ) -> List[MpcReference]:
     refs: List[MpcReference] = []
     last_yaw = float(current_yaw)
-    speed = float(ref_speed)
+    speed_nominal = max(0.0, float(ref_speed))
+    speed_min = max(0.0, min(float(ref_speed_min), speed_nominal))
+    max_lat_acc = max(0.0, float(ref_speed_max_lat_acc))
+    s_lookahead = 0.0
     for k in range(horizon_steps):
-        t = path.advance_t(proj_t, speed * dt * k)
+        t = path.advance_t(proj_t, s_lookahead)
         sample = path.sample_at_t(t)
         ref_x, ref_y = sample.point
         tx, ty = sample.tangent
@@ -53,6 +58,12 @@ def build_reference_trajectory(
         ref_yaw = unwrap_angle(ref_yaw, last_yaw)
         last_yaw = ref_yaw
         kappa = curv_x * nx + curv_y * ny
+        speed = speed_nominal
+        if max_lat_acc > 0.0:
+            kappa_abs = abs(float(kappa))
+            if kappa_abs > 1e-6:
+                speed_curve = math.sqrt(max_lat_acc / kappa_abs)
+                speed = min(speed, max(speed_min, speed_curve))
         ref_r = kappa * speed
         refs.append(
             MpcReference(
@@ -66,6 +77,7 @@ def build_reference_trajectory(
                 delta=0.0,
             )
         )
+        s_lookahead += speed * dt
     return refs
 
 
@@ -132,9 +144,15 @@ class MpcController:
             "Nv": float(params["Nv"]),
             "Nr": float(params["Nr"]),
             "l": float(params["l"]),
+            "thruster_lateral_force_gain": float(
+                params.get("thruster_lateral_force_gain", 1.0)
+            ),
+            "thruster_yaw_moment_gain": float(
+                params.get("thruster_yaw_moment_gain", 1.0)
+            ),
         }
-        # Keep a simpler default prediction model for robustness/maintainability.
-        # Cross-coupling can be re-enabled for higher-fidelity tuning.
+        # Optional cross-coupling lets us match the simulator dynamics closely
+        # while keeping a simpler fallback model available for robust tuning.
         self.model_use_coupling = bool(params.get("model_use_coupling", False))
 
         acados_source = str(params.get("acados_source_dir", "/opt/acados"))
@@ -171,14 +189,17 @@ class MpcController:
         Nv = self.model_params["Nv"]
         Nr = self.model_params["Nr"]
         rotor_arm = self.model_params["l"]
+        lateral_gain = self.model_params["thruster_lateral_force_gain"]
+        yaw_gain = self.model_params["thruster_yaw_moment_gain"]
 
         dx = surge * ca.cos(psi) - sway * ca.sin(psi)
         dy = surge * ca.sin(psi) + sway * ca.cos(psi)
         dpsi = yaw_rate
 
         force_x = thrust * ca.cos(delta)
-        force_y = thrust * ca.sin(delta)
-        moment_n = -rotor_arm * force_y
+        force_y_raw = thrust * ca.sin(delta)
+        force_y = lateral_gain * force_y_raw
+        moment_n = -rotor_arm * yaw_gain * force_y_raw
 
         coupling_du = m * sway * yaw_rate if self.model_use_coupling else 0.0
         coupling_dv = -m * surge * yaw_rate if self.model_use_coupling else 0.0
@@ -339,10 +360,13 @@ class MpcController:
         nv = self.model_params["Nv"]
         nr = self.model_params["Nr"]
         rotor_arm = self.model_params["l"]
+        lateral_gain = self.model_params["thruster_lateral_force_gain"]
+        yaw_gain = self.model_params["thruster_yaw_moment_gain"]
 
         force_x = thrust * math.cos(delta)
-        force_y = thrust * math.sin(delta)
-        moment_n = -rotor_arm * force_y
+        force_y_raw = thrust * math.sin(delta)
+        force_y = lateral_gain * force_y_raw
+        moment_n = -rotor_arm * yaw_gain * force_y_raw
 
         dx = surge * math.cos(psi) - sway * math.sin(psi)
         dy = surge * math.sin(psi) + sway * math.cos(psi)
@@ -417,3 +441,10 @@ class MpcController:
         u0 = np.asarray(self.solver.get(0, "u"), dtype=float).reshape(2,)
 
         return u0, solve_time_ms, cost, int(status), iterations
+
+    def get_predicted_states(self) -> np.ndarray:
+        states = np.zeros((self.horizon_steps + 1, 6), dtype=float)
+        for k in range(self.horizon_steps + 1):
+            xk = np.asarray(self.solver.get(k, "x"), dtype=float).reshape(6,)
+            states[k, :] = xk
+        return states

@@ -3,7 +3,7 @@ import tempfile
 
 import numpy as np
 
-from sj_controller.mpc import MpcController, build_reference_trajectory
+from sj_controller.simple_mpc import MpcController, build_reference_trajectory
 from sj_utils.bspline import BSplinePath, samples_from_density
 
 
@@ -12,6 +12,8 @@ def _default_params(codegen_dir: str) -> dict:
         "mpc_dt": 0.2,
         "horizon_steps": 8,
         "ref_speed": 0.5,
+        "ref_speed_min": 0.5,
+        "ref_speed_max_lat_acc": 0.0,
         "base_thrust": 10.0,
         "thrust_min": -40.0,
         "thrust_max": 40.0,
@@ -100,6 +102,8 @@ def test_mpc_solve_on_straight_path():
             proj_t=0.0,
             current_yaw=0.0,
             ref_speed=params["ref_speed"],
+            ref_speed_min=params["ref_speed_min"],
+            ref_speed_max_lat_acc=params["ref_speed_max_lat_acc"],
             horizon_steps=mpc.horizon_steps,
             dt=mpc.dt,
             base_thrust=params["base_thrust"],
@@ -149,11 +153,13 @@ def test_mpc_tracking_trend_on_curved_path():
             ref_traj = build_reference_trajectory(
                 path,
                 proj_t=proj_t,
-                current_yaw=float(x_state[2]),
-                ref_speed=params["ref_speed"],
-                horizon_steps=mpc.horizon_steps,
-                dt=mpc.dt,
-                base_thrust=params["base_thrust"],
+            current_yaw=float(x_state[2]),
+            ref_speed=params["ref_speed"],
+            ref_speed_min=params["ref_speed_min"],
+            ref_speed_max_lat_acc=params["ref_speed_max_lat_acc"],
+            horizon_steps=mpc.horizon_steps,
+            dt=mpc.dt,
+            base_thrust=params["base_thrust"],
             )
             u_cmd, _, _, status, _ = mpc.solve(x_state, ref_traj)
             assert status == 0

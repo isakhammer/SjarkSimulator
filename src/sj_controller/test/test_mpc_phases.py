@@ -3,7 +3,7 @@ import tempfile
 
 import numpy as np
 
-from sj_controller.mpc import MpcController, build_reference_trajectory
+from sj_controller.simple_mpc import MpcController, build_reference_trajectory
 from sj_utils.bspline import BSplinePath, samples_from_density
 
 
@@ -12,6 +12,8 @@ def _default_params(codegen_dir: str) -> dict:
         "mpc_dt": 0.2,
         "horizon_steps": 8,
         "ref_speed": 0.6,
+        "ref_speed_min": 0.6,
+        "ref_speed_max_lat_acc": 0.0,
         "base_thrust": 10.0,
         "thrust_min": -40.0,
         "thrust_max": 40.0,
@@ -116,6 +118,8 @@ def test_phase_fundamental_reference_is_continuous_and_physical():
         proj_t=0.0,
         current_yaw=3.10,
         ref_speed=ref_speed,
+        ref_speed_min=ref_speed,
+        ref_speed_max_lat_acc=0.0,
         horizon_steps=14,
         dt=0.2,
         base_thrust=base_thrust,
@@ -152,6 +156,8 @@ def test_phase_critical_mpc_generates_bounded_forward_command_on_straight_path()
             proj_t=0.0,
             current_yaw=0.0,
             ref_speed=params["ref_speed"],
+            ref_speed_min=params["ref_speed_min"],
+            ref_speed_max_lat_acc=params["ref_speed_max_lat_acc"],
             horizon_steps=mpc.horizon_steps,
             dt=mpc.dt,
             base_thrust=params["base_thrust"],
@@ -188,6 +194,8 @@ def test_phase_advanced_curved_tracking_uses_steering_and_reduces_error():
                 proj_t=proj_t,
                 current_yaw=float(x_state[2]),
                 ref_speed=params["ref_speed"],
+                ref_speed_min=params["ref_speed_min"],
+                ref_speed_max_lat_acc=params["ref_speed_max_lat_acc"],
                 horizon_steps=mpc.horizon_steps,
                 dt=mpc.dt,
                 base_thrust=params["base_thrust"],
