@@ -100,6 +100,33 @@ This script reports:
 - early/late surge-vs-reference ratios (`u_ref_ratio_*`) to catch
   runtime slowdown/stall behavior.
 
+## `safety_protocol_analysis.py`
+Compare baseline and candidate runtime safety test protocols by simulating
+controller+plant behavior and injecting regression cases.
+
+### Run
+```bash
+python3 scripts/safety_protocol_analysis.py \
+  --config src/sj_launch/config/sim_controller_params_6dof.yaml
+```
+
+### Output
+- Prints a protocol comparison summary to stdout.
+- Writes JSON reports under `artifacts/` (override with script flags).
+
+## `plot_trajectory.py`
+Quick offline trajectory probe for `Boat3DOF` under piecewise command inputs.
+
+### Run
+```bash
+python3 scripts/plot_trajectory.py \
+  --duration 30 \
+  --thrust-1 20 --delta-1 0.0 \
+  --switch-time 15 \
+  --thrust-2 20 --delta-2 -0.35 \
+  --output artifacts/trajectory_plot.png
+```
+
 ## `system_runtime_state_machine.py`
 Runtime monitor for ROS readiness, message flow timing, solver delays, and resource pressure.
 
