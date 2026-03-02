@@ -21,6 +21,8 @@
   <test_depend>sj_sim</test_depend>
   <test_depend>rclpy</test_depend>
   <test_depend>std_msgs</test_depend>
+  <test_depend>nav_msgs</test_depend>
+  <test_depend>visualization_msgs</test_depend>
 
   <export>
     <build_type>ament_python</build_type>

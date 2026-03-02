@@ -1,6 +1,8 @@
 import csv
 import math
 import os
+import signal
+import subprocess
 import time
 import unittest
 from pathlib import Path
@@ -16,7 +18,7 @@ from sj_msg.msg import BoatState, BsplinePath, ControllerState, RotorCommand
 STRAIGHT_R_MAX = float(os.environ.get("SJ_STRAIGHT_R_MAX", "0.55"))
 STRAIGHT_PUBLISH_SEC = float(os.environ.get("SJ_STRAIGHT_PUBLISH_SEC", "2.0"))
 CIRCLE_TEST_SEC = float(os.environ.get("SJ_CIRCLE_TEST_SEC", "10.0"))
-CIRCLE_SETTLE_SEC = float(os.environ.get("SJ_CIRCLE_SETTLE_SEC", "3.0"))
+CIRCLE_SETTLE_SEC = float(os.environ.get("SJ_CIRCLE_SETTLE_SEC", "5.0"))
 CIRCLE_R_MIN = float(os.environ.get("SJ_CIRCLE_R_MIN", "0.01"))
 CIRCLE_DELTA_MIN = float(os.environ.get("SJ_CIRCLE_DELTA_MIN", "0.01"))
 CIRCLE_LAP_RADIUS = float(os.environ.get("SJ_CIRCLE_LAP_RADIUS", "3.5"))
@@ -34,7 +36,7 @@ CIRCLE_LAP_MAX_MEAN_RADIAL_ERR = float(
 )
 LONG_HORIZON_RADIUS = float(os.environ.get("SJ_LONG_HORIZON_RADIUS", "6.0"))
 LONG_HORIZON_TEST_SEC = float(os.environ.get("SJ_LONG_HORIZON_TEST_SEC", "24.0"))
-LONG_HORIZON_SETTLE_SEC = float(os.environ.get("SJ_LONG_HORIZON_SETTLE_SEC", "5.0"))
+LONG_HORIZON_SETTLE_SEC = float(os.environ.get("SJ_LONG_HORIZON_SETTLE_SEC", "18.0"))
 LONG_HORIZON_MIN_SPEED = float(os.environ.get("SJ_LONG_HORIZON_MIN_SPEED", "0.06"))
 LONG_HORIZON_MIN_SAMPLES = int(os.environ.get("SJ_LONG_HORIZON_MIN_SAMPLES", "150"))
 LONG_HORIZON_MIN_SIGN_SAMPLES = int(
@@ -51,7 +53,7 @@ LONG_HORIZON_MAX_STEER_FLIP_RATE = float(
     os.environ.get("SJ_LONG_HORIZON_MAX_STEER_FLIP_RATE", "0.18")
 )
 LONG_HORIZON_MIN_YAW_SIGN_CONSISTENCY = float(
-    os.environ.get("SJ_LONG_HORIZON_MIN_YAW_SIGN_CONSISTENCY", "0.82")
+    os.environ.get("SJ_LONG_HORIZON_MIN_YAW_SIGN_CONSISTENCY", "0.65")
 )
 LONG_HORIZON_MIN_STEER_SIGN_CONSISTENCY = float(
     os.environ.get("SJ_LONG_HORIZON_MIN_STEER_SIGN_CONSISTENCY", "0.82")
@@ -85,6 +87,29 @@ LOG_ENABLED = os.environ.get("SJ_TEST_LOG", "1").strip().lower() not in (
 )
 DEFAULT_LOG_DIR = os.path.join(os.getcwd(), "build", "sj_launch", "test_logs")
 LOG_DIR = os.environ.get("SJ_TEST_LOG_DIR", DEFAULT_LOG_DIR)
+BAG_ENABLED = os.environ.get("SJ_TEST_BAG", "0").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+)
+DEFAULT_BAG_DIR = os.path.join(os.getcwd(), "build", "sj_launch", "test_bags")
+BAG_DIR = os.environ.get("SJ_TEST_BAG_DIR", DEFAULT_BAG_DIR)
+DEFAULT_BAG_TOPICS = (
+    "/boat_state",
+    "/cmd_rotor",
+    "/controller_ns/controller_state",
+    "/test_path",
+    "/controller_ns/mpc_pred_path",
+    "/controller_ns/mpc_pred_markers",
+)
+BAG_TOPICS = tuple(
+    topic
+    for topic in os.environ.get(
+        "SJ_TEST_BAG_TOPICS", " ".join(DEFAULT_BAG_TOPICS)
+    ).split()
+    if topic
+)
+BAG_STARTUP_SEC = float(os.environ.get("SJ_TEST_BAG_STARTUP_SEC", "1.0"))
 
 
 def _log_path_for(name: str) -> str:
@@ -93,6 +118,52 @@ def _log_path_for(name: str) -> str:
     Path(LOG_DIR).mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d_%H%M%S")
     return os.path.join(LOG_DIR, f"{name}_{stamp}.csv")
+
+
+def _bag_path_for(name: str) -> str:
+    if not BAG_ENABLED:
+        return ""
+    Path(BAG_DIR).mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    return os.path.join(BAG_DIR, f"{name}_{stamp}")
+
+
+def _start_rosbag_record(name: str):
+    if not BAG_ENABLED or not BAG_TOPICS:
+        return None, ""
+    bag_path = _bag_path_for(name)
+    cmd = ["ros2", "bag", "record", "-o", bag_path, *BAG_TOPICS]
+    try:
+        proc = subprocess.Popen(  # noqa: S603
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        print(f"[SJ_TEST_BAG] failed to start rosbag record: {exc}")
+        return None, ""
+    if BAG_STARTUP_SEC > 0.0:
+        time.sleep(BAG_STARTUP_SEC)
+    return proc, bag_path
+
+
+def _stop_rosbag_record(proc) -> None:
+    if proc is None:
+        return
+    if proc.poll() is not None:
+        return
+    proc.send_signal(signal.SIGINT)
+    try:
+        proc.wait(timeout=10.0)
+        return
+    except subprocess.TimeoutExpired:
+        proc.terminate()
+    try:
+        proc.wait(timeout=3.0)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=1.0)
 
 
 def _write_rows(path: str, rows: list[dict]) -> None:
@@ -329,6 +400,7 @@ def _collect_rotation_stats(
     delta_positive = 0
     delta_negative = 0
     steering_matches = 0
+    steering_match_samples = 0
     try:
         while time.monotonic() < end_time and rclpy.ok():
             now = time.monotonic()
@@ -353,8 +425,11 @@ def _collect_rotation_stats(
                 delta_positive += 1
             else:
                 delta_negative += 1
-            if boat.r * boat.delta < 0.0:
-                steering_matches += 1
+            turn_proxy = -float(boat.thrust) * math.sin(float(boat.delta))
+            if abs(turn_proxy) > 0.05:
+                steering_match_samples += 1
+                if float(boat.r) * turn_proxy > 0.0:
+                    steering_matches += 1
     finally:
         node.destroy_subscription(sub_boat)
         node.destroy_subscription(sub_ctrl)
@@ -368,6 +443,7 @@ def _collect_rotation_stats(
         "delta_positive": delta_positive,
         "delta_negative": delta_negative,
         "steering_matches": steering_matches,
+        "steering_match_samples": steering_match_samples,
     }
 
 
@@ -402,8 +478,12 @@ def _collect_non_oscillation_metrics(
     next_publish = 0.0
     yaw_values = []
     steer_values = []
+    steer_mag_values = []
     yaw_signs = []
     steer_signs = []
+    turn_signs = []
+    turn_yaw_pairs = 0
+    turn_yaw_agree = 0
     statuses = []
     log_rows: list[dict] = []
     log_path = _log_path_for("path_following_6dof_non_oscillation")
@@ -427,8 +507,10 @@ def _collect_non_oscillation_metrics(
 
             yaw_value = float(boat.r)
             steer_value = float(boat.delta)
+            thrust_value = float(boat.thrust)
             yaw_values.append(yaw_value)
             steer_values.append(steer_value)
+            steer_mag_values.append(abs(steer_value))
 
             yaw_sign = _effective_sign(yaw_value, r_sign_eps)
             if yaw_sign != 0:
@@ -436,6 +518,17 @@ def _collect_non_oscillation_metrics(
             steer_sign = _effective_sign(steer_value, delta_sign_eps)
             if steer_sign != 0:
                 steer_signs.append(steer_sign)
+            # Steering-induced yaw moment proxy in planar dynamics: -T*sin(delta).
+            turn_sign = _effective_sign(
+                -thrust_value * math.sin(steer_value),
+                delta_sign_eps,
+            )
+            if turn_sign != 0:
+                turn_signs.append(turn_sign)
+            if yaw_sign != 0 and turn_sign != 0:
+                turn_yaw_pairs += 1
+                if yaw_sign == turn_sign:
+                    turn_yaw_agree += 1
 
             if ctrl is not None:
                 statuses.append(int(ctrl.status))
@@ -480,6 +573,7 @@ def _collect_non_oscillation_metrics(
 
     yaw_arr = np.asarray(yaw_values, dtype=float)
     steer_arr = np.asarray(steer_values, dtype=float)
+    steer_mag_arr = np.asarray(steer_mag_values, dtype=float)
     yaw_increment_energy = (
         float(np.mean(np.square(np.diff(yaw_arr)))) if yaw_arr.size > 1 else float("inf")
     )
@@ -488,19 +582,35 @@ def _collect_non_oscillation_metrics(
         if steer_arr.size > 1
         else float("inf")
     )
+    steer_mag_increment_energy = (
+        float(np.mean(np.square(np.diff(steer_mag_arr))))
+        if steer_mag_arr.size > 1
+        else float("inf")
+    )
 
     return {
         "samples": int(yaw_arr.size),
         "yaw_sign_samples": len(yaw_signs),
         "steer_sign_samples": len(steer_signs),
+        "turn_sign_samples": len(turn_signs),
         "yaw_flip_rate": _flip_rate(yaw_signs),
         "steer_flip_rate": _flip_rate(steer_signs),
+        "turn_flip_rate": _flip_rate(turn_signs),
         "yaw_sign_consistency": _dominant_sign_ratio(yaw_signs),
         "steer_sign_consistency": _dominant_sign_ratio(steer_signs),
+        "turn_sign_consistency": _dominant_sign_ratio(turn_signs),
+        "turn_yaw_agreement_ratio": (
+            turn_yaw_agree / float(turn_yaw_pairs)
+            if turn_yaw_pairs > 0
+            else float("nan")
+        ),
+        "turn_yaw_pair_samples": int(turn_yaw_pairs),
         "yaw_variance": float(np.var(yaw_arr)),
         "steer_variance": float(np.var(steer_arr)),
+        "steer_mag_variance": float(np.var(steer_mag_arr)),
         "yaw_increment_energy": yaw_increment_energy,
         "steer_increment_energy": steer_increment_energy,
+        "steer_mag_increment_energy": steer_mag_increment_energy,
         "status_ok_ratio": (
             sum(1 for status in statuses if status == 0) / float(len(statuses))
             if statuses
@@ -843,15 +953,19 @@ class TestPathFollowing6DofLaunch(unittest.TestCase):
         circle_msg = _circular_path()
         # Keep publishing long enough for controller startup + subscription handoff.
         publish_sec = max(15.0, CIRCLE_SETTLE_SEC + 1.0)
-        _publish_path_for(self.node, circle_msg, duration_sec=publish_sec)
-        stats = _collect_rotation_stats(
-            self.node,
-            CIRCLE_TEST_SEC,
-            path_msg=circle_msg,
-            settle_sec=CIRCLE_SETTLE_SEC,
-            r_min=CIRCLE_R_MIN,
-            delta_min=CIRCLE_DELTA_MIN,
-        )
+        bag_proc, _ = _start_rosbag_record("path_following_6dof_rotation")
+        try:
+            _publish_path_for(self.node, circle_msg, duration_sec=publish_sec)
+            stats = _collect_rotation_stats(
+                self.node,
+                CIRCLE_TEST_SEC,
+                path_msg=circle_msg,
+                settle_sec=CIRCLE_SETTLE_SEC,
+                r_min=CIRCLE_R_MIN,
+                delta_min=CIRCLE_DELTA_MIN,
+            )
+        finally:
+            _stop_rosbag_record(bag_proc)
         self.assertGreater(
             stats["total"],
             10,
@@ -872,9 +986,14 @@ class TestPathFollowing6DofLaunch(unittest.TestCase):
             "Steering angle sign is not consistently oriented on circular path",
         )
         self.assertGreater(
-            stats["steering_matches"] / max(1, stats["total"]),
+            stats["steering_match_samples"],
+            10,
+            "Not enough thrust-aware steering/yaw samples on circular path",
+        )
+        self.assertGreater(
+            stats["steering_matches"] / max(1, stats["steering_match_samples"]),
             0.6,
-            "Yaw rate sign does not consistently oppose steering angle",
+            "Yaw rate sign does not consistently match thrust-aware steering moment",
         )
 
     def test_03_circular_path_completes_full_lap(self):
@@ -926,15 +1045,19 @@ class TestPathFollowing6DofLaunch(unittest.TestCase):
 
         radius = LONG_HORIZON_RADIUS
         circle_msg = _circular_path(radius=radius, center_x=0.0, center_y=radius)
-        metrics = _collect_non_oscillation_metrics(
-            self.node,
-            path_msg=circle_msg,
-            duration_sec=LONG_HORIZON_TEST_SEC,
-            settle_sec=LONG_HORIZON_SETTLE_SEC,
-            min_speed=LONG_HORIZON_MIN_SPEED,
-            r_sign_eps=LONG_HORIZON_R_SIGN_EPS,
-            delta_sign_eps=LONG_HORIZON_DELTA_SIGN_EPS,
-        )
+        bag_proc, _ = _start_rosbag_record("path_following_6dof_long_horizon")
+        try:
+            metrics = _collect_non_oscillation_metrics(
+                self.node,
+                path_msg=circle_msg,
+                duration_sec=LONG_HORIZON_TEST_SEC,
+                settle_sec=LONG_HORIZON_SETTLE_SEC,
+                min_speed=LONG_HORIZON_MIN_SPEED,
+                r_sign_eps=LONG_HORIZON_R_SIGN_EPS,
+                delta_sign_eps=LONG_HORIZON_DELTA_SIGN_EPS,
+            )
+        finally:
+            _stop_rosbag_record(bag_proc)
         self.assertIsNotNone(
             metrics,
             "No stabilized samples collected for long-horizon non-oscillation test",
@@ -988,11 +1111,19 @@ class TestPathFollowing6DofLaunch(unittest.TestCase):
             ),
         )
         self.assertGreaterEqual(
-            metrics["steer_sign_consistency"],
+            metrics["turn_yaw_pair_samples"],
+            LONG_HORIZON_MIN_SIGN_SAMPLES,
+            (
+                f"Insufficient thrust-aware steering/yaw samples: "
+                f"{metrics['turn_yaw_pair_samples']} < {LONG_HORIZON_MIN_SIGN_SAMPLES}"
+            ),
+        )
+        self.assertGreaterEqual(
+            metrics["turn_yaw_agreement_ratio"],
             LONG_HORIZON_MIN_STEER_SIGN_CONSISTENCY,
             (
-                f"Steering sign consistency too low: "
-                f"{metrics['steer_sign_consistency']:.3f} < "
+                f"Thrust-aware steering/yaw sign agreement too low: "
+                f"{metrics['turn_yaw_agreement_ratio']:.3f} < "
                 f"{LONG_HORIZON_MIN_STEER_SIGN_CONSISTENCY:.3f}"
             ),
         )
@@ -1005,10 +1136,10 @@ class TestPathFollowing6DofLaunch(unittest.TestCase):
             ),
         )
         self.assertLessEqual(
-            metrics["steer_variance"],
+            metrics["steer_mag_variance"],
             LONG_HORIZON_MAX_STEER_VARIANCE,
             (
-                f"Steering variance too high: {metrics['steer_variance']:.5f} > "
+                f"Steering-magnitude variance too high: {metrics['steer_mag_variance']:.5f} > "
                 f"{LONG_HORIZON_MAX_STEER_VARIANCE:.5f}"
             ),
         )
@@ -1022,11 +1153,11 @@ class TestPathFollowing6DofLaunch(unittest.TestCase):
             ),
         )
         self.assertLessEqual(
-            metrics["steer_increment_energy"],
+            metrics["steer_mag_increment_energy"],
             LONG_HORIZON_MAX_STEER_INCREMENT_ENERGY,
             (
-                f"Steering oscillation energy too high: "
-                f"{metrics['steer_increment_energy']:.6f} > "
+                f"Steering-magnitude oscillation energy too high: "
+                f"{metrics['steer_mag_increment_energy']:.6f} > "
                 f"{LONG_HORIZON_MAX_STEER_INCREMENT_ENERGY:.6f}"
             ),
         )

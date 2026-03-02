@@ -2,9 +2,19 @@ controller_node:
   ros__parameters:
     path_topic: /planner_ns/path
     mpc_dt: 0.1
+    control_loop_dt: 0.05
     horizon_steps: 30
-    ref_speed: 0.45
-    reference_lookahead_m: 0.6
+    ref_speed: 0.7
+    ref_speed_min: 0.5
+    ref_speed_max_lat_acc: 0.05
+    reference_lookahead_m: 0.2
+    adaptive_ref_speed_enable: true
+    adaptive_ref_speed_cte_full_m: 1.0
+    adaptive_ref_speed_yaw_full_deg: 30.0
+    correction_mode_enable: true
+    correction_mode_cte_enter_m: 0.9
+    correction_mode_cte_exit_m: 0.45
+    correction_mode_speed_cap: 0.55
     base_thrust: 15.0
     thrust_min: -40.0
     thrust_max: 40.0
@@ -12,6 +22,7 @@ controller_node:
     delta_max: 0.9
     samples_per_meter: 4.0
     max_proj_jump: 0.35
+    closed_path_use_global_projection: true
     acados_codegen_dir: /tmp/sj_mpc_acados
     m: 70.0
     Iz: 10.0
@@ -21,8 +32,10 @@ controller_node:
     Yr: 5.0
     Nv: 5.0
     Nr: 40.0
-    l: 0.5
-    model_use_coupling: true
+    l: 2.0
+    thruster_lateral_force_gain: 0.35
+    thruster_yaw_moment_gain: 1.0
+    model_use_coupling: false
     weight_x: 65.0
     weight_y: 65.0
     weight_psi: 20.0
@@ -37,6 +50,34 @@ controller_node:
     weight_u_terminal: 2.0
     weight_v_terminal: 4.0
     weight_r_terminal: 3.0
+    max_cmd_thrust_rate: 20.0
+    max_cmd_delta_rate: 1.0
+    sideslip_recovery_enable: true
+    sideslip_beta_trigger_deg: 40.0
+    sideslip_beta_full_deg: 65.0
+    sideslip_delta_scale_min: 0.55
+    sideslip_thrust_floor: 6.0
+    sideslip_beta_feedback_gain: 0.4
+    sideslip_beta_feedback_max: 0.5
+    allow_reverse_thrust: false
+    low_speed_recovery_enable: true
+    low_speed_u_trigger: 0.2
+    low_speed_delta_scale_min: 0.35
+    low_speed_thrust_floor: 4.0
+    cte_recovery_enable: true
+    cte_recovery_trigger_m: 0.8
+    cte_recovery_u_trigger: 0.3
+    cte_recovery_k_cte: 0.35
+    cte_recovery_k_yaw: 0.5
+    cte_recovery_thrust_floor: 4.0
+    cte_recovery_delta_limit: 0.45
+    cte_recovery_far_factor: 1.0
+    track_assist_enable: true
+    track_assist_cte_trigger_m: 0.3
+    track_assist_cte_full_m: 1.2
+    track_assist_k_cte: 0.25
+    track_assist_k_yaw: 0.6
+    track_assist_delta_limit: 0.35
 
 sim_node:
   ros__parameters:
@@ -74,11 +115,15 @@ sim_node:
     r_b_z: 0.0
     weight: -1.0
     buoyancy: -1.0
-    l: 0.5
+    l: 2.0
+    thruster_lateral_force_gain: 0.35
+    thruster_yaw_moment_gain: 1.0
     dt: 0.02
     max_thrust: 40.0
     max_delta: 1.0471975512
     max_delta_rate: 2.0
+    simplified_planar_dynamics: true
+    planar_model_use_coupling: false
 
 viz_node:
   ros__parameters:

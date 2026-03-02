@@ -1,10 +1,64 @@
 import os
+from datetime import datetime
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, TimerAction
+from launch.actions import (
+    DeclareLaunchArgument,
+    EmitEvent,
+    ExecuteProcess,
+    OpaqueFunction,
+    TimerAction,
+)
+from launch.events import Shutdown
 from launch.conditions import IfCondition
 from launch_ros.actions import Node
 from launch.substitutions import LaunchConfiguration
 from ament_index_python.packages import get_package_share_directory
+
+
+def _create_rosbag_record_action(context):
+    bag_enable = LaunchConfiguration("bag_enable").perform(context).lower()
+    if bag_enable not in ("1", "true", "yes", "on"):
+        return []
+
+    output_dir = LaunchConfiguration("bag_output_dir").perform(context)
+    os.makedirs(output_dir, exist_ok=True)
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    bag_output = os.path.join(output_dir, f"sim_controller_{timestamp}")
+
+    return [
+        ExecuteProcess(
+            cmd=[
+                "ros2",
+                "bag",
+                "record",
+                "-o",
+                bag_output,
+                "/boat_state",
+                "/cmd_rotor",
+                "/controller_ns/controller_state",
+                "/planner_ns/path",
+                "/controller_ns/mpc_pred_path",
+                "/controller_ns/mpc_pred_markers",
+            ],
+            output="screen",
+        )
+    ]
+
+
+def _create_duration_shutdown_action(context):
+    duration_raw = LaunchConfiguration("duration").perform(context).strip()
+    try:
+        duration_sec = float(duration_raw)
+    except ValueError:
+        return []
+    if duration_sec <= 0.0:
+        return []
+    return [
+        TimerAction(
+            period=duration_sec,
+            actions=[EmitEvent(event=Shutdown(reason=f"duration={duration_sec}s elapsed"))],
+        )
+    ]
 
 
 def generate_launch_description():
@@ -35,7 +89,7 @@ def generate_launch_description():
         namespace="sim_ns",
         executable="sim_node",
         name="sim_node",
-        parameters=[config_path],
+        parameters=[config_path, {"config_path": config_path}],
     )
 
     return LaunchDescription([
@@ -62,12 +116,27 @@ def generate_launch_description():
             default_value="false",
             description="Launch PlotJuggler visualization node.",
         ),
+        DeclareLaunchArgument(
+            "duration",
+            default_value="0",
+            description="Auto-shutdown after N seconds. Set <=0 to disable.",
+        ),
+        DeclareLaunchArgument(
+            "bag_enable",
+            default_value="true",
+            description="Enable rosbag recording.",
+        ),
+        DeclareLaunchArgument(
+            "bag_output_dir",
+            default_value="/root/code/artifacts/rosbags",
+            description="Directory for rosbag outputs.",
+        ),
         Node(
             package="sj_controller",
             namespace="controller_ns",
             executable="controller_node",
             name="controller_node",
-            parameters=[config_path],
+            parameters=[config_path, {"config_path": config_path}],
         ),
         TimerAction(
             period=3.0,
@@ -78,7 +147,11 @@ def generate_launch_description():
             namespace="planner_ns",
             executable="planner_node",
             name="planner_node",
-            parameters=[config_path, {"path_type": LaunchConfiguration("path_type")}],
+            parameters=[
+                config_path,
+                {"config_path": config_path},
+                {"path_type": LaunchConfiguration("path_type")},
+            ],
         ),
         Node(
             package="sj_viz",
@@ -111,4 +184,6 @@ def generate_launch_description():
             additional_env=plotjuggler_env,
             condition=IfCondition(LaunchConfiguration("plotjuggler")),
         ),
+        OpaqueFunction(function=_create_duration_shutdown_action),
+        OpaqueFunction(function=_create_rosbag_record_action),
     ])

@@ -1,10 +1,41 @@
 import os
+from datetime import datetime
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, TimerAction
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, OpaqueFunction, TimerAction
 from launch.conditions import IfCondition
 from launch_ros.actions import Node
 from launch.substitutions import LaunchConfiguration
 from ament_index_python.packages import get_package_share_directory
+
+
+def _create_rosbag_record_action(context):
+    bag_enable = LaunchConfiguration("bag_enable").perform(context).lower()
+    if bag_enable not in ("1", "true", "yes", "on"):
+        return []
+
+    output_dir = LaunchConfiguration("bag_output_dir").perform(context)
+    os.makedirs(output_dir, exist_ok=True)
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    bag_output = os.path.join(output_dir, f"sim_controller_{timestamp}")
+
+    return [
+        ExecuteProcess(
+            cmd=[
+                "ros2",
+                "bag",
+                "record",
+                "-o",
+                bag_output,
+                "/boat_state",
+                "/cmd_rotor",
+                "/controller_ns/controller_state",
+                "/planner_ns/path",
+                "/controller_ns/mpc_pred_path",
+                "/controller_ns/mpc_pred_markers",
+            ],
+            output="screen",
+        )
+    ]
 
 
 def generate_launch_description():
@@ -55,6 +86,16 @@ def generate_launch_description():
             default_value="false",
             description="Launch PlotJuggler visualization node.",
         ),
+        DeclareLaunchArgument(
+            "bag_enable",
+            default_value="true",
+            description="Enable rosbag recording.",
+        ),
+        DeclareLaunchArgument(
+            "bag_output_dir",
+            default_value="/root/code/artifacts/rosbags",
+            description="Directory for rosbag outputs.",
+        ),
         Node(
             package='sj_controller',
             namespace='controller_ns',
@@ -103,5 +144,6 @@ def generate_launch_description():
             arguments=['-l', plotjuggler_layout],
             additional_env=plotjuggler_env,
             condition=IfCondition(LaunchConfiguration("plotjuggler")),
-        )
+        ),
+        OpaqueFunction(function=_create_rosbag_record_action),
     ])

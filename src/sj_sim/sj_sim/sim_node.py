@@ -74,11 +74,21 @@ class BoatSimNode(Node):
             # application point (+z up). Nonzero values create natural roll/pitch
             # moments from lateral/longitudinal thrust via r x F.
             "thruster_z_offset_m": 0.0,
+            # Optional gains to decouple rotor-induced lateral translation
+            # from yaw authority. Keeping yaw gain at 1.0 with lower lateral
+            # gain reduces excessive sideslip while preserving turn authority.
+            "thruster_lateral_force_gain": 1.0,
+            "thruster_yaw_moment_gain": 1.0,
             "dt": 0.05,
             "max_thrust": 40.0,
             "max_delta": 1.57079632679,
             "max_delta_rate": 0.0,
             "integrator": "rk4",
+            # Optional simplified planar 3DOF dynamics mode inside 6DOF state
+            # representation. This disables full rigid-body/added-mass coupling
+            # and advances only x, y, yaw, u, v, r.
+            "simplified_planar_dynamics": False,
+            "planar_model_use_coupling": False,
         }
         defaults = load_ros_params(
             config_path, "sim_node", defaults, logger=self.get_logger()
@@ -121,6 +131,8 @@ class BoatSimNode(Node):
             "buoyancy",
             "l",
             "thruster_z_offset_m",
+            "thruster_lateral_force_gain",
+            "thruster_yaw_moment_gain",
         )
         params = {name: float(self.get_parameter(name).value) for name in param_names}
         self.params = params
@@ -134,6 +146,12 @@ class BoatSimNode(Node):
             )
         self.sim_model = "6dof"
         self.integrator = str(self.get_parameter("integrator").value).lower()
+        self.simplified_planar_dynamics = bool(
+            self.get_parameter("simplified_planar_dynamics").value
+        )
+        self.planar_model_use_coupling = bool(
+            self.get_parameter("planar_model_use_coupling").value
+        )
 
         inertia = np.diag([params["Ix"], params["Iy"], params["Iz"]])
         d_linear = np.zeros((6, 6), dtype=float)
@@ -246,6 +264,71 @@ class BoatSimNode(Node):
         self.thrust_cmd = float(msg.thrust)
         self.delta_cmd = float(msg.delta)
 
+    @staticmethod
+    def quaternion_wxyz_from_yaw(yaw: float) -> np.ndarray:
+        half = 0.5 * float(yaw)
+        return np.array([math.cos(half), 0.0, 0.0, math.sin(half)], dtype=float)
+
+    def _step_simplified_planar(self, tau: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        x, y, z = self.state_full[:3]
+        qw, qx, qy, qz = self.state_full[3:7]
+        u, v, w, p, q, r = self.state_full[7:]
+        yaw = self.yaw_from_quaternion_wxyz([qw, qx, qy, qz])
+
+        m = float(self.params["m"])
+        iz = float(self.params["Iz"])
+        xu = float(self.params["Xu"])
+        xuu = float(self.params["Xuu"])
+        yv = float(self.params["Yv"])
+        yr = float(self.params["Yr"])
+        nv = float(self.params["Nv"])
+        nr = float(self.params["Nr"])
+
+        force_x = float(tau[0])
+        force_y = float(tau[1])
+        moment_n = float(tau[5])
+
+        coupling_du = m * v * r if self.planar_model_use_coupling else 0.0
+        coupling_dv = -m * u * r if self.planar_model_use_coupling else 0.0
+
+        du = (force_x - xu * u - xuu * abs(u) * u + coupling_du) / m
+        dv = (force_y - yv * v - yr * r + coupling_dv) / m
+        dr = (moment_n - nv * v - nr * r) / iz
+
+        dx = u * math.cos(yaw) - v * math.sin(yaw)
+        dy = u * math.sin(yaw) + v * math.cos(yaw)
+        dyaw = r
+
+        dt = float(self.dt)
+        x_next = x + dt * dx
+        y_next = y + dt * dy
+        yaw_next = self.wrap_to_pi(yaw + dt * dyaw)
+        u_next = u + dt * du
+        v_next = v + dt * dv
+        r_next = r + dt * dr
+
+        quat_next = self.quaternion_wxyz_from_yaw(yaw_next)
+        state_next = np.array(
+            [
+                x_next,
+                y_next,
+                0.0 if abs(z) < 1e-9 else float(z),
+                quat_next[0],
+                quat_next[1],
+                quat_next[2],
+                quat_next[3],
+                u_next,
+                v_next,
+                0.0,
+                0.0,
+                0.0,
+                r_next,
+            ],
+            dtype=float,
+        )
+        nu_dot = np.array([du, dv, 0.0, 0.0, 0.0, dr], dtype=float)
+        return state_next, nu_dot
+
     def update(self):
         max_thrust = float(self.get_parameter("max_thrust").value)
         max_delta = float(self.get_parameter("max_delta").value)
@@ -264,7 +347,9 @@ class BoatSimNode(Node):
 
         # Run physics
         x_force = self.thrust * math.cos(self.delta)
-        y_force = self.thrust * math.sin(self.delta)
+        y_force_raw = self.thrust * math.sin(self.delta)
+        y_force = float(self.params["thruster_lateral_force_gain"]) * y_force_raw
+        yaw_force = float(self.params["thruster_yaw_moment_gain"]) * y_force_raw
         z_thr = float(self.params["thruster_z_offset_m"])
         roll_moment = -z_thr * y_force
         pitch_moment = z_thr * x_force
@@ -275,13 +360,17 @@ class BoatSimNode(Node):
                 0.0,
                 roll_moment,
                 pitch_moment,
-                -self.params["l"] * y_force,
+                -self.params["l"] * yaw_force,
             ],
             dtype=float,
         )
-        self.state_full = self.sim.step(
-            self.state_full, tau, self.dt, method=self.integrator
-        )
+        if self.simplified_planar_dynamics:
+            self.state_full, nu_dot = self._step_simplified_planar(tau)
+        else:
+            self.state_full = self.sim.step(
+                self.state_full, tau, self.dt, method=self.integrator
+            )
+            nu_dot = None
         x, y, z = self.state_full[:3]
         qw, qx, qy, qz = self.state_full[3:7]
         u, v, w, p, q, r = self.state_full[7:]
@@ -355,21 +444,39 @@ class BoatSimNode(Node):
         state_debug.z_dot = float(v_world[2])
 
         nu = np.array([u, v, w, p, q, r], dtype=float)
-        nu_r = nu
-        c_rb = coriolis_from_mass_matrix(self.sim.m_rb, nu)
-        c_a = coriolis_from_mass_matrix(self.sim.m_a, nu_r)
-        c_rb_nu = c_rb @ nu
-        c_a_nu_r = c_a @ nu_r
-        d_vec = self.sim.damping(nu_r)
-        g_vec = restoring_forces_body(
-            r_bw,
-            self.sim.weight,
-            self.sim.buoyancy,
-            self.sim.r_g,
-            self.sim.r_b,
-        )
-        rhs = tau - c_rb_nu - c_a_nu_r - d_vec - g_vec
-        nu_dot = np.linalg.solve(self.sim.m, rhs)
+        if self.simplified_planar_dynamics:
+            c_rb_nu = np.zeros(6, dtype=float)
+            c_a_nu_r = np.zeros(6, dtype=float)
+            d_vec = np.array(
+                [
+                    self.params["Xu"] * u + self.params["Xuu"] * abs(u) * u,
+                    self.params["Yv"] * v + self.params["Yr"] * r,
+                    0.0,
+                    0.0,
+                    0.0,
+                    self.params["Nv"] * v + self.params["Nr"] * r,
+                ],
+                dtype=float,
+            )
+            g_vec = np.zeros(6, dtype=float)
+            if nu_dot is None:
+                nu_dot = np.zeros(6, dtype=float)
+        else:
+            nu_r = nu
+            c_rb = coriolis_from_mass_matrix(self.sim.m_rb, nu)
+            c_a = coriolis_from_mass_matrix(self.sim.m_a, nu_r)
+            c_rb_nu = c_rb @ nu
+            c_a_nu_r = c_a @ nu_r
+            d_vec = self.sim.damping(nu_r)
+            g_vec = restoring_forces_body(
+                r_bw,
+                self.sim.weight,
+                self.sim.buoyancy,
+                self.sim.r_g,
+                self.sim.r_b,
+            )
+            rhs = tau - c_rb_nu - c_a_nu_r - d_vec - g_vec
+            nu_dot = np.linalg.solve(self.sim.m, rhs)
 
         state_debug.u_dot = float(nu_dot[0])
         state_debug.v_dot = float(nu_dot[1])

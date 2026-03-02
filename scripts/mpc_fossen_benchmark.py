@@ -13,7 +13,7 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from sj_controller.mpc import MpcController, build_reference_trajectory
+from sj_controller.simple_mpc import MpcController, build_reference_trajectory
 from sj_sim.fossen import Fossen6DOF
 from sj_utils.bspline import BSplinePath, ProjectionTracker, samples_from_density
 from sj_utils.ros_params import load_ros_params

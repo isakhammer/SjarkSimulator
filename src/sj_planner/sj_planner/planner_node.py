@@ -14,6 +14,8 @@ class PlannerPublisher(Node):
         self.declare_parameter("path_type", "CHALLENGE")
         self.declare_parameter("samples_per_meter", 4.0)
         self.publisher_ = self.create_publisher(BsplinePath, 'path', 10)
+        self._cached_path_type = None
+        self._cached_path = None
         timer_period = 0.02  # seconds
         self.timer = self.create_timer(timer_period, self.timer_callback)
 
@@ -146,37 +148,44 @@ class PlannerPublisher(Node):
         return path.control_points, path.start_u, True
 
     def get_challenge(self):
-        # Purpose-built closed track with mixed difficulty:
-        # long straights, a pronounced U-turn, unstable S-turns, and slow curvy turns.
+        # Purpose-built closed track with mixed difficulty, but bounded curvature
+        # so default controller/sim settings remain trackable for longer runs.
         control = [
-            (-60.0, 0.0),
-            (-35.0, 0.0),
-            (-10.0, 0.0),
-            (15.0, 0.0),
-            (40.0, 0.0),
-            (62.0, 0.0),
-            (76.0, 7.0),
-            (80.0, 22.0),
-            (72.0, 38.0),
-            (56.0, 50.0),
-            (33.0, 55.0),
-            (12.0, 50.0),
-            (0.0, 40.0),
-            (12.0, 26.0),
-            (30.0, 37.0),
-            (47.0, 26.0),
-            (32.0, 14.0),
-            (14.0, 21.0),
-            (-3.0, 9.0),
-            (-16.0, -5.0),
-            (-30.0, -18.0),
-            (-48.0, -28.0),
-            (-66.0, -30.0),
-            (-82.0, -24.0),
-            (-90.0, -11.0),
-            (-88.0, 5.0),
-            (-79.0, 17.0),
-            (-67.0, 19.0),
+            (-46.0, 0.0),
+            (-30.0, 0.0),
+            (-12.0, 0.0),
+            (8.0, 0.0),
+            (28.0, 0.0),
+            (44.0, 3.0),
+            (54.0, 12.0),
+            (56.0, 24.0),
+            (50.0, 36.0),
+            (38.0, 45.0),
+            (22.0, 49.0),
+            (6.0, 47.0),
+            (-8.0, 41.0),
+            (-16.0, 31.0),
+            (-10.0, 23.0),
+            (2.0, 25.0),
+            (14.0, 23.0),
+            (22.0, 16.0),
+            (18.0, 8.0),
+            (6.0, 6.0),
+            (-10.0, 4.0),
+            (-24.0, 0.0),
+            (-34.0, -8.0),
+            (-40.0, -20.0),
+            (-38.0, -31.0),
+            (-30.0, -40.0),
+            (-16.0, -44.0),
+            (0.0, -42.0),
+            (12.0, -36.0),
+            (20.0, -28.0),
+            (18.0, -18.0),
+            (8.0, -12.0),
+            (-8.0, -10.0),
+            (-24.0, -9.0),
+            (-38.0, -6.0),
         ]
         samples_per_meter = float(self.get_parameter("samples_per_meter").value)
         preview_samples = samples_from_density(control, samples_per_meter, closed=True)
@@ -238,23 +247,29 @@ class PlannerPublisher(Node):
         msg = BsplinePath()
         path_type = str(self.get_parameter("path_type").value).strip().upper()
         path_type = path_type.replace("-", "_")
-        if path_type == "CIRCLE":
-            control, start_u, closed = self.get_circle()
-        elif path_type == "SQUARE_SINUS":
-            control, start_u, closed = self.get_square_sinus()
-        elif path_type == "STRAIGHT":
-            control, start_u, closed = self.get_straight()
-        elif path_type == "SQUIRCLE":
-            control, start_u, closed = self.get_squircle()
-        elif path_type == "COMPLEX":
-            control, start_u, closed = self.get_complex()
-        elif path_type == "CHALLENGE":
-            control, start_u, closed = self.get_challenge()
+        if self._cached_path_type != path_type or self._cached_path is None:
+            if path_type == "CIRCLE":
+                control, start_u, closed = self.get_circle()
+            elif path_type == "SQUARE_SINUS":
+                control, start_u, closed = self.get_square_sinus()
+            elif path_type == "STRAIGHT":
+                control, start_u, closed = self.get_straight()
+            elif path_type == "SQUIRCLE":
+                control, start_u, closed = self.get_squircle()
+            elif path_type == "COMPLEX":
+                control, start_u, closed = self.get_complex()
+            elif path_type == "CHALLENGE":
+                control, start_u, closed = self.get_challenge()
+            else:
+                self.get_logger().warn(
+                    f"Unknown path_type '{path_type}', using CHALLENGE"
+                )
+                path_type = "CHALLENGE"
+                control, start_u, closed = self.get_challenge()
+            self._cached_path_type = path_type
+            self._cached_path = (control, start_u, closed)
         else:
-            self.get_logger().warn(
-                f"Unknown path_type '{path_type}', using CHALLENGE"
-            )
-            control, start_u, closed = self.get_challenge()
+            control, start_u, closed = self._cached_path
 
         msg.ctrl_x = [p[0] for p in control]
         msg.ctrl_y = [p[1] for p in control]

@@ -101,6 +101,7 @@ lsc6 () {
   local rviz="false"
   local plotjuggler="false"
   local config=""
+  local duration="20"
   for arg in "$@"; do
     case "$arg" in
       --PATH=*)
@@ -121,13 +122,16 @@ lsc6 () {
       --NO-PLOTJUGGLER|--no-plotjuggler)
         plotjuggler="false"
         ;;
+      duration=*|--duration=*|--DURATION=*)
+        duration="${arg#*=}"
+        ;;
     esac
   done
   local cfg_arg=()
   if [ -n "$config" ]; then
     cfg_arg=("config:=$config")
   fi
-  ros2 launch sj_launch sim_controller_6dof_launch.py "${cfg_arg[@]}" path_type:="$path_type" rviz:="$rviz" plotjuggler:="$plotjuggler"
+  ros2 launch sj_launch sim_controller_6dof_launch.py "${cfg_arg[@]}" path_type:="$path_type" rviz:="$rviz" plotjuggler:="$plotjuggler" duration:="$duration"
 }
 
 

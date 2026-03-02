@@ -8,6 +8,7 @@ package_name = 'sj_launch'
 def _files(pattern: str):
     return [path for path in glob(pattern) if os.path.isfile(path)]
 
+
 setup(
     name=package_name,
     version='0.0.0',
