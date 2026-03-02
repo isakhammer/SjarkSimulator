@@ -17,3 +17,17 @@ latex/main.out
 latex/main.pdf
 latex/main.synctex.gz
 latex/main.toc
+
+# Local ROS/simulation experiment outputs
+artifacts/rosbags/
+artifacts/.run_lsc6_post_analysis.lock
+artifacts/lsc6_run_debug.log
+artifacts/tracking_report*.json
+artifacts/runtime_degradation*.json
+artifacts/sweep_*.yaml
+artifacts/s[0-9][0-9][0-9].yaml
+artifacts/*.png
+
+# Local helper scratch scripts
+.tmp_*.sh
+.tmp_*.py
