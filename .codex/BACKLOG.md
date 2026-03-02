@@ -22,10 +22,176 @@ Workflow:
 | T-006 | TODO | Unassigned | Integrate runtime monitor into launch workflow docs and CI smoke step | pending |
 | T-007 | TODO | Unassigned | Add optional exaggerated-roll profile config and usage docs | pending |
 
+## Status Refresh (2026-03-02)
+
+Current quality signal:
+- 60s tracking can be very good in some runs but still degrades in others.
+- Recent examples:
+  - Good run: `tracking_report_after_hysteresis_d60.json`
+    (`cte_post_mean=0.8377`).
+  - Failing runs still occur in nearby configurations
+    (`cte_post_mean` observed up to `~2.16` in repeated 60s tests).
+- Solver status is generally healthy in these runs (`solver_status_ok_ratio ~ 1.0`);
+  instability appears dominated by control-mode/timing behavior, not solver failure.
+
+Execution priority:
+1. Commit cleanup in small scoped commits.
+2. Hard-path robustness matrix with repeats and statistical gates.
+3. Distill controller structure only after robustness is reproducible.
+
+## P1 Deferred: Add remaining full-physics terms (after controller is super robust)
+
+Goal:
+- Re-introduce/extend the remaining high-fidelity physics terms only after the
+  control stack is robust enough that instability is no longer dominated by
+  control-mode switching or tracking logic.
+
+Why deferred:
+- Adding more physics complexity before control robustness is proven makes root
+  cause isolation harder and increases tuning ambiguity.
+
+Start criteria (must all pass first):
+- Hard-path robustness suite passes at required durations/repeats.
+- Long-horizon degradation checks pass consistently (no late-run collapse).
+- Controller behavior is stable across repeated `lsc6` runs (low variance).
+
+When this starts:
+- Enable and validate remaining physics terms incrementally (one family at a
+  time: coupling, added-mass/refining damping, restoring effects where relevant).
+- Keep regression evidence per increment with bag analytics and launch tests.
+
+## P0 Bug: `lsc6` right-turn intent but left-turn XY trajectory
+
+Goal: fix critical path-following divergence where default 6DOF launch can turn
+the boat body in the commanded direction while the actual XY track bends the
+opposite way, causing rapid cross-track growth.
+
+Status (2026-03-02)
+- [x] Reproduced on default `lsc6` (`--PATH=CHALLENGE`, `duration=20`).
+- [x] Captured and analyzed fresh bag: `artifacts/rosbags/sim_controller_20260302_122619`.
+- [x] Confirmed this is not a solver-failure issue (`solver_status_ok_ratio=1.0`).
+- [x] Implemented mitigations (sign/coupling and recovery/control scheduling updates).
+- [ ] Behavior is not yet fully reproducible in long 60s stress runs.
+- [ ] Add a dedicated regression test that fails on turn-intent/trajectory mismatch.
+
+Update (2026-03-02 evening)
+- In many updated runs the immediate right-turn mismatch is greatly reduced.
+- Remaining issue has shifted from consistent sign mismatch to intermittent
+  long-horizon control instability (late degradation in some runs).
+
+Observed behavior (user report + bag verification)
+- In the first right-turn segment (~5s onward), controller reference and boat yaw
+  rotate right, but the XY motion turns left.
+- Vehicle is significantly off-track by ~15s.
+
+Evidence (2026-03-02 run)
+- `scripts/analyze_tracking_bag.py` failed:
+  - `cte_post_mean=3.787 > max_cte_mean_post=1.500`
+- Turn-direction consistency probe on the same bag:
+  - `ref_vs_yaw_sign_agreement=1.0` (controller turn intent matches boat yaw-rate)
+  - `ref_vs_traj_sign_agreement=0.011` (reference turn direction vs actual XY turn almost always opposite)
+  - `reverse_like_ratio=0.4099` (high fraction of samples where cmd/yaw agree but XY turn is opposite)
+  - `u_negative_ratio=0.0` (not a reverse-motion artifact)
+  - `v_abs_mean=0.5231` vs `forward_world_mean=0.2762` (lateral motion dominates)
+
+Repro steps
+- `./run_docker_min.sh bash -lc 'cd /root/code && source /root/code/common_scripts.sh && lsc6'`
+- Analyze newest bag:
+  - `python3 scripts/analyze_tracking_bag.py artifacts/rosbags/<latest_bag> --report-json artifacts/tracking_report_verify_default_lsc6.json`
+
+Investigation tasks
+- Verify and document consistent body-axis/sign conventions for sway/steering across:
+  - `src/sj_sim/sj_sim/sim_node.py`
+  - `src/sj_sim/sj_sim/fossen.py`
+  - `src/sj_controller/sj_controller/simple_mpc.py`
+- Add bag-analysis metrics for turn-direction agreement:
+  - reference yaw-rate sign vs boat yaw-rate sign
+  - reference yaw-rate sign vs XY trajectory-heading-rate sign
+  - command/yaw agreement while trajectory sign is opposite
+- Evaluate and implement fix (model/sign consistency and/or dynamics tuning) and
+  validate on default `lsc6` challenge profile.
+
+Acceptance checks
+- On default `lsc6` challenge run:
+  - `cte_post_mean <= 1.5`
+  - reference-vs-trajectory turn-sign agreement remains consistently high
+  - no sustained intervals where command/yaw agree but XY turn is opposite
+
+## P0 Bug: `lsc6` long-duration oscillation + drift + late stall
+
+Goal: identify and fix unstable long-horizon behavior observed on default 6DOF
+launch when runtime is extended to 40 seconds.
+
+Status (2026-03-02)
+- [x] User report captured for `lsc6 duration=40`.
+- [x] Added long-horizon analytics tooling (`compute_runtime_degradation.py`).
+- [x] Reproduced high run-to-run variance at `duration=60` with repeat runs.
+- [ ] Root cause unresolved (likely multi-factor mode/timing interaction).
+- [ ] Add dedicated long-duration regression check (>= 40s) into automated gate.
+
+Update (2026-03-02 evening)
+- Example 60s runs showed both pass and fail outcomes under nearby configs.
+- This confirms reproducibility (variance) is the key blocker, not just average KPI.
+- Latest direction: hysteresis and smoother correction logic improved some runs,
+  but late-window degradation can still appear.
+
+Observed behavior (user report)
+- Boat oscillates heavily.
+- Global velocity appears to average toward a near-constant straight-line
+  direction while local motion oscillates around that trend.
+- On long run (`duration=40`), boat eventually appears to stop progressing,
+  possibly due to inability to complete right-turn behavior.
+
+Repro steps
+- `./run_docker_min.sh bash -lc 'cd /root/code && source /root/code/common_scripts.sh && lsc6 duration=40'`
+
+Investigation tasks
+- Quantify oscillation amplitude/frequency in heading, yaw-rate, and sway.
+- Measure straight-line drift tendency vs commanded path curvature over time.
+- Determine whether late stop is controller saturation, projection failure, or
+  turn-direction deadlock.
+- Add metrics to bag analyzer for:
+  - oscillation energy over time
+  - progress-along-path rate
+  - stall detection window
+
+Acceptance checks
+- No sustained high-amplitude oscillation in long run (`duration=40`).
+- Path progress remains positive through right-turn sections.
+- No late-run stall in default challenge path run.
+
+## P0 Bug: Long straight segment without correction, then aggressive centerline dive
+
+Goal:
+- Eliminate behavior where the boat can track forward too straight for too long,
+  then suddenly accelerates/turns aggressively back toward centerline.
+
+Status (2026-03-02)
+- [x] User symptom captured and repeatedly observed in long-horizon tests.
+- [x] Added mitigations:
+  - continuous track assist (earlier correction),
+  - final post-recovery slew-rate limiting,
+  - correction/cruise hysteresis mode.
+- [ ] Still not fully solved across repeated `duration=60` runs.
+
+Hypothesis:
+- Trigger-based mode transitions + timing jitter can defer correction, then
+  recovery logic accumulates a stronger response than desired.
+
+Acceptance checks:
+- No prolonged straight/off-track interval followed by large correction burst.
+- Correction behavior should be continuous and bounded (no abrupt thrust spikes).
+- 60s repeat matrix must pass degradation gates consistently.
+
 ## P0: Phased reliability test system (<= 1 minute fast gate)
 
 Goal: establish a deterministic, phase-based quality gate that runs in under
 one minute while still covering controller/simulator behavior.
+
+Status (2026-02-27)
+- [x] `scripts/test_phased_fast.sh` exists and runs the phased controller/sim safety tests.
+- [x] Latest available package XMLs (2026-02-26) are passing for `sj_sim` (`tests=45, failures=0, errors=0`) and `sj_controller` safety/MPC tests.
+- [ ] Launch coverage is not stable yet (`build/sj_launch/pytest.xml` has `errors=1` on 2026-02-27).
 
 Phases
 - Fundamental performance (very low level):
@@ -57,6 +223,11 @@ Acceptance checks
 
 Goal: perform a complete analysis of the controller+sim system so we can safely
 reduce runtime while still preserving reliable fault detection.
+
+Status (2026-02-27)
+- [x] Analysis tooling exists: `scripts/safety_protocol_analysis.py` and `scripts/analyze_tracking_bag.py`.
+- [ ] Latest bag analysis artifact (`artifacts/tracking_report_latest.json`, 2026-02-26) failed thresholds: no post-window CTE samples, thrust mismatch mean/max above limits.
+- [ ] Final protocol recommendation and runtime-gate update remain pending.
 
 Decision to validate
 - Candidate replacement for a single 30s circular test:
@@ -107,6 +278,11 @@ Deliverables
 Goal: detect circle-tracking regressions early, and benchmark full-lap quality
 without wasting runtime on obviously failing runs.
 
+Status (2026-02-27)
+- [x] Fail-fast and opt-in full-lap flow are implemented in `test_path_following_6dof_launch.py` (`SJ_ENABLE_FULL_CIRCLE_TEST`).
+- [ ] Latest targeted run (2026-02-26) failed yaw consistency thresholds (`0.5745 < 0.6`, `0.7376 < 0.82`) in `test_path_following_6dof_launch`.
+- [ ] Default launch gate is still unstable (`build/sj_launch/pytest.xml` currently reports `errors=1`).
+
 Benchmark modes
 - Fast fail-fast gate (required):
   - Stop early when circle run is clearly failing in real time.
@@ -140,8 +316,13 @@ Acceptance checks
 
 Goal: make the acados-backed MPC reliable in tests and runtime.
 
-- Fix CasADi state/control indexing in model construction in `src/sj_controller/sj_controller/mpc.py`.
-- Replace iterable unpacking with indexed symbol access (`x[0]..x[5]`, `u[0]..u[1]`).
+Status (2026-02-27)
+- [x] CasADi indexed state/control access is implemented in `src/sj_controller/sj_controller/simple_mpc.py` (`x[i]`, `u[i]`).
+- [x] Latest controller XML (`build/sj_controller/test_results/sj_controller/test_mpc_controller.xunit.xml`, 2026-02-26) passes (`tests=2, failures=0, errors=0`).
+
+Completed changes
+- [x] Fix CasADi state/control indexing in model construction (now in `simple_mpc.py` after `mpc.py` removal).
+- [x] Replace iterable unpacking with indexed symbol access (`x[0]..x[5]`, `u[0]..u[1]`).
 
 Acceptance checks
 - `test_mpc_controller` passes in Docker.
@@ -151,9 +332,15 @@ Acceptance checks
 
 Goal: avoid publishing potentially invalid control when solver status is non-zero.
 
-- In `src/sj_controller/sj_controller/controller_node.py`, guard command publishing on `status`.
-- Publish safe fallback command (zero thrust/delta) when solve fails.
-- Keep `ControllerState.status` visible for diagnostics.
+Status (2026-02-27)
+- [x] `controller_node.py` clamps/publishes zero-safe command when solver status is nonzero or command is non-finite.
+- [x] `ControllerState.status` remains published for diagnostics.
+- [x] Latest safety XML (`build/sj_controller/test_results/sj_controller/test_controller_command_safety.xunit.xml`, 2026-02-26) passes (`tests=3, failures=0, errors=0`).
+
+Completed changes
+- [x] Guard command publishing on `status`.
+- [x] Publish safe fallback command (zero thrust/delta) when solve fails.
+- [x] Keep `ControllerState.status` visible for diagnostics.
 
 Acceptance checks
 - On forced solve failure, command topic remains finite and safe.
@@ -163,8 +350,13 @@ Acceptance checks
 
 Goal: reduce warnings and future compatibility risk.
 
-- Migrate from `ocp.dims.N` to `ocp.solver_options.N_horizon` in `src/sj_controller/sj_controller/mpc.py`.
-- Ensure all horizon-dependent logic uses one consistent field.
+Status (2026-02-27)
+- [ ] Partial: `simple_mpc.py` currently supports both `solver_options.N` and `solver_options.N_horizon` for compatibility.
+- [ ] Pending: single-field horizon configuration and warning-free smoke confirmation.
+
+Pending changes
+- [ ] Migrate to one horizon API field in current MPC implementation (`simple_mpc.py`).
+- [ ] Ensure all horizon-dependent logic uses one consistent field.
 
 Acceptance checks
 - No deprecation warning about `AcadosOcpDims.N` during smoke tests.
@@ -173,9 +365,14 @@ Acceptance checks
 
 Goal: verify behavior, not only finite outputs.
 
-- Extend `src/sj_controller/test/test_mpc_controller.py` with trajectory quality assertions.
-- Assert bounded controls and short-horizon tracking trend (error decreases).
-- Add a non-trivial path case (e.g. curved segment) to catch sign/convention issues.
+Status (2026-02-27)
+- [x] `test_mpc_controller.py` includes trajectory-quality checks and a curved-path tracking trend test.
+- [x] Latest result (`build/sj_controller/test_results/sj_controller/test_mpc_controller.xunit.xml`, 2026-02-26) passes.
+
+Completed changes
+- [x] Extend `src/sj_controller/test/test_mpc_controller.py` with trajectory quality assertions.
+- [x] Assert bounded controls and short-horizon tracking trend.
+- [x] Add a non-trivial curved-path case.
 
 Acceptance checks
 - Tests fail on clear regressions in control quality and pass on expected behavior.
@@ -194,6 +391,10 @@ Acceptance checks
 ## P0: Improve default planner track (challenge profile)
 
 Goal: use a richer default path that exposes controller weaknesses early.
+
+Status (2026-02-27)
+- [x] Launch defaults use `path_type=CHALLENGE` in `sim_controller_launch.py` and `sim_controller_6dof_launch.py`.
+- [ ] End-to-end robustness on long circular/yaw-stability launch checks is still pending (latest targeted launch test failed yaw thresholds).
 
 - Make default planner path type a dedicated `CHALLENGE` track.
 - Include required behaviors in one closed course:
@@ -283,6 +484,11 @@ Acceptance checks
 
 Goal: validate the full pipeline across multiple path types.
 
+Status (2026-02-27)
+- [x] Launch path options include `CHALLENGE`, `CIRCLE`, `STRAIGHT`, `SQUIRCLE`, and `COMPLEX`.
+- [ ] Dedicated short multi-path CI sweep mode is still pending.
+- [ ] Current 6DOF launch path-following gate is not yet stable (latest targeted run failed yaw consistency assertions).
+
 - Add planner options for `CIRCLE`, `SQUARE`, `STRAIGHT` (and keep defaults).
 - Add a short “path sweep” CI test mode (no viz) that runs each path type for ~5–10 s.
 - Record simple metrics: max/mean cross-track error, heading error, forward speed.
@@ -295,11 +501,16 @@ Acceptance checks
 
 Goal: make `lsc` usable headless and interactive by toggling visualization nodes.
 
-- Add launch arguments to `sj_launch/sim_controller_launch.py`:
+Status (2026-02-27)
+- [x] `rviz` and `plotjuggler` launch args are present in both `sim_controller_launch.py` and `sim_controller_6dof_launch.py` with default `false`.
+- [x] `common_scripts.sh` `lsc`/`lsc6` support `--rviz/--plotjuggler` toggles.
+
+Completed changes
+- [x] Add launch arguments:
   - `rviz:=true|false`
   - `plotjuggler:=true|false`
-- Support combinations: both, either one, or none (default should be none for CI/headless).
-- Update `common_scripts.sh` aliases (or add new ones) to pass flags conveniently.
+- [x] Support both/either/none (headless default remains none).
+- [x] Update `common_scripts.sh` helpers to pass flags.
 
 ## P2: Upgrade to Thor Fossen 6-DOF model (extension)
 

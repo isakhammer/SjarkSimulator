@@ -36,102 +36,102 @@ Decisions
 
 ## Current Focus
 
-- Plan: Monohull 3-DOF sim with steerable rotor (see below).
-- Plan: Control system (LOS with steerable rotor) (see below).
-- Plan: Monohull 6-DOF Fossen craft model (later) (see below).
-- Plan: State estimation system (later phase) (see below).
+This file is now aligned with the active 6DOF roadmap and robustness work.
 
-### Plan: Monohull 3-DOF sim with steerable rotor
+### Plan: Commit Wave and Scope Hygiene
 
 Owner: isak
-Target: TBD
+Target: mainline stabilization branch
 Status: active
 
 Goals
-- Replace the current sim with a monohull 3-DOF model (surge/sway/yaw).
-- Model a single stern rotor/propulsor with 180° steering sweep (assume -90° to +90°).
-- Expose actuator limits and dynamics so control can respect them.
+- Land many small, reviewable commits with clear scope boundaries.
+- Keep generated artifacts and scratch files out of git history.
 
 Steps
-- [pending] Define 3-DOF equations, frames, and sign conventions.
-- [pending] Define actuator interface: thrust magnitude + rotor angle (with rate/limits).
-- [pending] Implement the new model in `src/sj_sim/sj_sim` and keep topics stable where possible.
-- [pending] Add fast unit tests for dynamics sanity (stability, limits, basic responses).
-- [pending] Add/extend launch smoke test that confirms sim + planner + controller run and motion occurs.
+- [in_progress] Add/maintain `.gitignore` coverage for local experiment outputs.
+- [pending] Split current work into minimal commit units (analysis, docs, control, launch/sim, tests).
+- [pending] Run quick compile/test checks between commits.
+- [pending] Ensure no unrelated files are staged in each commit.
 
 Notes
-- Confirm angle convention for the stern rotor (0 = forward, + = starboard/right) and document it.
-- Decide if the rotor command is absolute angle or relative to hull heading.
+- Commit sequence and acceptance checks are defined in `STRATEGY.md`.
 
 Decisions
-- Start with a minimal 3-DOF monohull model, then extend to Fossen 6-DOF later.
+- Prefer small commits over large "batch" commits to simplify review and rollback.
 
-### Plan: Control system (LOS with steerable rotor, later NMPC with Acados)
+### Plan: Hard-Path Robustness Matrix
 
 Owner: isak
-Target: TBD
+Target: robustness benchmark baseline (6DOF)
 Status: active
 
 Goals
-- Implement LOS guidance for a steerable stern rotor (thrust vectoring).
-- Prepare the model and interfaces for an NMPC variant using Acados.
+- Prove robustness on hard paths and long durations with repeat runs.
+- Replace anecdotal "good run" confidence with statistical evidence.
 
 Steps
-- [pending] Define control inputs/outputs and tuning parameters for LOS + rotor (angle + thrust).
-- [pending] Update the controller to publish rotor angle and thrust magnitude (or left/right mapping).
-- [pending] Validate LOS on multiple path types (circle, square, straight) with basic tracking metrics.
-- [pending] Identify NMPC state/control constraints and required model exports.
-- [pending] Prototype an Acados setup once the model stabilizes.
+- [pending] Define fixed hard-path suite (`tight_s`, `u_turn`, `chicane`, `loop_reentry`, `mixed_curvature`).
+- [pending] Run matrix: durations `20/40/60/80s`, `3` repeats each.
+- [pending] Collect required metrics (`cte_mean`, `cte_post`, `ma_mean`, `ma_late_minus_early`, `ma_under_target_ratio_late`, `solver_status_ok_ratio`, `u_ref_ratio_late`).
+- [pending] Publish scoreboard and pass/fail summary under `artifacts/hard_path_benchmark/<date>/`.
 
 Notes
-- Keep controller output backwards-compatible if possible (for example still publishing `/cmd_thrust`).
+- Queueing/isolation rules from `.codex/TESTING.md` are mandatory for comparable runs.
 
 Decisions
-- Start with LOS for a baseline, then iterate toward NMPC.
+- Robustness acceptance is gate-based and repeat-based, not single-run based.
 
-### Plan: Monohull 6-DOF Fossen craft model
+### Plan: Distill Controller Fundamentals (No Behavior Change)
 
 Owner: isak
-Target: TBD
+Target: controller maintainability without logic drift
+Status: pending
+
+Goals
+- Refactor controller internals into clear modules while preserving behavior/logic.
+- Keep output behavior equivalent within tolerance envelopes.
+
+Steps
+- [pending] Freeze golden baselines from robustness suite.
+- [pending] Add equivalence harness (same input streams -> compare command/output traces).
+- [pending] Refactor into modules: reference scheduling, mode manager, assist/recovery, command conditioning.
+- [pending] Validate no KPI regression after each refactor slice.
+
+Notes
+- This plan starts only after robustness gates are consistently met.
+
+Decisions
+- Structure-only refactor; algorithm changes are out of scope for this phase.
+
+### Plan: Remaining Physics Integration (Deferred)
+
+Owner: isak
+Target: high-fidelity physics expansion
 Status: paused
 
 Goals
-- Extend the 3-DOF monohull model to a Thor Fossen-style 6-DOF model.
-- Reuse the same steerable stern rotor actuator model and limits.
-- Document assumptions, frames, and parameters so the team can review the model.
+- Add remaining physics terms incrementally once controller robustness is proven.
 
 Steps
-- [pending] Map 3-DOF parameters/frames to the 6-DOF formulation.
-- [pending] Implement 6-DOF equations and validate against known maneuvers.
-- [pending] Update controller interfaces/tests to support both models.
+- [pending] Gate on robustness matrix pass and low variance in long-horizon runs.
+- [pending] Re-enable/extend physics term families one at a time.
+- [pending] Validate each increment with regression analytics and launch tests.
 
 Notes
-- Keep a clean abstraction boundary so the controller can run against 3-DOF and 6-DOF.
+- Deferred by policy until control instability is no longer the dominant factor.
 
 Decisions
-- Defer until the 3-DOF + rotor control loop is stable.
+- "Control super robust first, then more physics" is mandatory sequencing.
 
-### Plan: State estimation system (later phase)
+### Bug Ledger (Active)
 
-Owner: isak
-Target: TBD
-Status: paused
+- `BUG-A`: Turn-intent vs trajectory mismatch (historically severe; now reduced, still monitor under stress).
+- `BUG-B`: Long-horizon oscillation/drift/stall variance in `duration=60` repeats.
+- `BUG-C`: Straight-linger then aggressive centerline correction bursts.
 
-Goals
-- Define a state estimation stack that complements the 6-DOF model and control loops.
-- Identify sensor inputs and required filters (for example, EKF/UKF).
-
-Steps
-- [pending] Specify required state outputs and expected sensor topics.
-- [pending] Choose estimation approach and reference implementation.
-- [pending] Integrate estimator into the simulation and launch files.
-- [pending] Validate estimation accuracy against simulated ground truth.
-
-Notes
-- Planned for later in the project, after the model and control baseline stabilize.
-
-Decisions
-- TBD (defer until model/control architecture is finalized).
+Source of truth:
+- Detailed bug status, evidence, and acceptance checks live in `.codex/BACKLOG.md`.
 
 ## Backlog
 

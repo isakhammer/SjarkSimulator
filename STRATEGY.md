@@ -1,5 +1,119 @@
 # 6DOF Simulator + MPC Strategy (Repo-Specific)
 
+## Current Priority Plan (2026-03)
+
+This is the active execution order for upcoming work.
+
+### 0) Git Commit A Lot (small, reviewable commits)
+
+Goal:
+- Preserve momentum while reducing risk by keeping changes easy to review and rollback.
+
+Rules:
+- Use small commits with one responsibility each.
+- Keep commit messages scoped (`feat(controller): ...`, `chore(gitignore): ...`).
+- Run quick verification after every 1-2 commits.
+
+Recommended commit sequence:
+1. `chore(gitignore): ignore local artifacts and temp scripts`
+2. `feat(analysis): add rosbag KPI/degradation analysis scripts`
+3. `docs(testing): add KPI and queueing/isolation guidance`
+4. `feat(controller): adaptive speed + assist/recovery smoothing`
+5. `feat(controller): correction/cruise hysteresis mode`
+6. `feat(sim/launch): simplified planar options + launch config plumbing`
+7. `test: update controller/launch tests for ref-speed and behavior hooks`
+
+Commit acceptance:
+- `python -m py_compile` for touched python modules.
+- Relevant package tests or launch smoke pass for touched areas.
+- No unrelated generated files staged.
+
+### 1) Hard Paths for Robustness
+
+Goal:
+- Validate robustness on difficult geometry and long horizons, not only nominal paths.
+
+Path suite (must stay fixed for comparability):
+- `CHALLENGE_HARD_TIGHT_S`
+- `CHALLENGE_HARD_U_TURN`
+- `CHALLENGE_HARD_CHICANE`
+- `CHALLENGE_HARD_LOOP_REENTRY`
+- `CHALLENGE_HARD_MIXED_CURVATURE`
+
+Run matrix:
+- Durations: `20s`, `40s`, `60s`, `80s`
+- Repeats per case: `3`
+
+Required metrics:
+- `cte_mean`
+- `cte_post_mean`
+- `ma_mean` (moving-average CTE)
+- `ma_late_minus_early`
+- `ma_under_target_ratio_late`
+- `solver_status_ok_ratio`
+- `u_ref_ratio_late`
+
+Pass gates:
+- Primary: `cte_mean <= 1.0 m` (target quality)
+- Stability: `cte_post_mean <= 1.5 m`
+- Degradation: `ma_late_minus_early <= 0.3 m`
+- Late quality: `ma_under_target_ratio_late >= 0.8`
+- Safety: `solver_status_ok_ratio >= 0.95`
+
+Deliverables:
+- `artifacts/hard_path_benchmark/<date>/scoreboard.csv`
+- `artifacts/hard_path_benchmark/<date>/summary.md`
+- Regression/failure shortlist with root-cause hypotheses.
+
+### 2) Distill Controller Fundamentals (No Behavior/Logic Change)
+
+Goal:
+- Refactor controller internals into cleaner modules while preserving behavior.
+
+Non-negotiable constraint:
+- Distillation is structure-only. No intentional algorithmic changes.
+
+Distillation targets:
+- Reference generation and speed scheduling.
+- Mode manager (`CRUISE`/`CORRECTION`, hysteresis transitions).
+- Assist/recovery shaping (track assist, sideslip, low-speed/cte recovery).
+- Command conditioning (bounds + slew + publish diagnostics).
+
+Safety method:
+1. Freeze golden baselines from step 1.
+2. Introduce equivalence harness (same inputs -> compare outputs).
+3. Split into modules in small commits.
+4. Validate equivalence and KPI score after each split.
+
+Equivalence gates:
+- Control output diffs stay within configured tolerance envelope.
+- No KPI regression on hard-path suite.
+- No new solver-status regressions.
+
+Definition of done for step 2:
+- Controller code is modular and easier to reason about.
+- Hard-path robustness metrics remain statistically unchanged or better.
+- All acceptance gates from step 1 still pass.
+
+### Status Snapshot (2026-03-02)
+
+Current state after iterative tuning:
+- Short/medium horizon tracking is significantly improved in many runs.
+- Long-horizon (`duration=60`) behavior is still variable run-to-run; some runs
+  pass cleanly while others show late-window degradation.
+- Solver reliability is not the dominant failure mode in observed regressions;
+  issue is primarily control-mode/timing behavior under challenging segments.
+
+Latest directional findings:
+- Added smoothing and mode logic (assist/recovery + hysteresis) improved
+  average behavior and reduced some violent corrections.
+- Reproducibility remains the blocker to calling the controller "super robust".
+
+Immediate execution focus:
+1. Finish step `0` (small commit series with clean staged scope).
+2. Execute step `1` hard-path matrix and statistical robustness scoreboard.
+3. Start step `2` distillation only after robustness gates are consistently met.
+
 ## 1. Current System Reality
 
 ### 1.1 Stack map (as implemented now)
@@ -20,7 +134,8 @@
 
 ### 1.3 Gaps blocking best-possible realism and robustness
 - MPC prediction model is still structurally simpler than runtime 6DOF plant.
-- 6DOF parameters in `src/sj_launch/config/sim_controller_params_6dof.yaml` remain mostly nominal/default.
+- 6DOF/controller parameters are now heavily tuned, but long-horizon robustness
+  is still not reproducible enough across repeated hard runs.
 - No mandatory statistical regression cadence over repeated E2E runs.
 - No formal multi-agent handoff contract for parallel roadmap execution.
 
